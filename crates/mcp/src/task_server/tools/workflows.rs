@@ -233,7 +233,7 @@ impl McpServer {
 }
 
 impl McpServer {
-    async fn workflow_tool(&self, tool: &str, body: &impl Serialize) -> ToolCallResult {
+    pub(super) async fn workflow_tool(&self, tool: &str, body: &impl Serialize) -> ToolCallResult {
         match self.workflow_request(tool, body).await {
             Ok(data) => Self::success(&data),
             Err(error) => Ok(error.result()),

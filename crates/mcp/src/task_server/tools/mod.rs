@@ -46,6 +46,7 @@ mod remote_projects;
 mod repos;
 mod sessions;
 mod task_attempts;
+mod workflow_drafts;
 mod workflows;
 mod workspaces;
 
@@ -391,7 +392,7 @@ mod tests {
 
     static RUSTLS_PROVIDER: Once = Once::new();
 
-    fn install_rustls_provider() {
+    pub(super) fn install_rustls_provider() {
         RUSTLS_PROVIDER.call_once(|| {
             rustls::crypto::aws_lc_rs::default_provider()
                 .install_default()
@@ -430,6 +431,7 @@ mod tests {
         assert!(actual.contains("list_workspaces"));
         assert!(actual.contains("delete_workspace"));
         assert!(!actual.contains("output_markdown"));
+        assert!(actual.is_disjoint(&tool_names(McpServer::workflow_draft_tools_router())));
     }
 
     #[test]

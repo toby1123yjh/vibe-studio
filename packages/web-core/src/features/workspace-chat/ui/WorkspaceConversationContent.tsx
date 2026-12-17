@@ -41,6 +41,7 @@ import { useDiffSummary } from '@/shared/hooks/useDiffSummary';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 import type { WorkspaceConversationViewState } from '../model/conversationViewState';
 import { WorkspaceConversationTools } from './WorkspaceConversationTools';
+import { SessionWorkflow } from '@/features/workflow/ui/SessionWorkflow';
 
 /**
  * Isolated component that reads diffStats from WorkspaceContext.
@@ -489,26 +490,46 @@ export const WorkspaceConversationContent = forwardRef<
               }
             >
               {beforeConversation}
-              <WorkspacesMain
-                workspaceWithSession={
-                  workspaceWithSession
-                    ? { id: workspaceWithSession.id }
-                    : undefined
-                }
-                isLoading={isLoading}
-                workspaceState={workspaceState}
-                isRetryingWorkspace={isRetryingWorkspace}
-                onRetryWorkspace={onRetryWorkspace}
-                containerRef={containerRef}
-                conversationContent={conversationContent}
-                chatBoxContent={chatBoxContent}
-                contextBarContent={contextBarContent}
-                isAtBottom={isAtBottom}
-                onAtBottomChange={handleAtBottomChange}
-                onScrollToBottom={handleScrollToBottom}
-                approvalBannerContent={approvalBannerContent}
-                compact={presentation === 'embedded'}
-              />
+              <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+                <div className="session-workflow-layout">
+                  {!readOnly &&
+                    !isNewSessionMode &&
+                    !isSessionsLoading &&
+                    (presentation === 'full-page' || showSessionControls) &&
+                    selectedWorkspace &&
+                    !selectedWorkspace.archived &&
+                    !selectedWorkspace.worktree_deleted &&
+                    selectedSession &&
+                    selectedSession.id === selectedSessionId &&
+                    selectedSession.workspace_id === selectedWorkspace.id && (
+                      <SessionWorkflow
+                        key={entriesProviderKey}
+                        workspaceId={selectedWorkspace.id}
+                        sessionId={selectedSession.id}
+                      />
+                    )}
+                  <WorkspacesMain
+                    workspaceWithSession={
+                      workspaceWithSession
+                        ? { id: workspaceWithSession.id }
+                        : undefined
+                    }
+                    isLoading={isLoading}
+                    workspaceState={workspaceState}
+                    isRetryingWorkspace={isRetryingWorkspace}
+                    onRetryWorkspace={onRetryWorkspace}
+                    containerRef={containerRef}
+                    conversationContent={conversationContent}
+                    chatBoxContent={chatBoxContent}
+                    contextBarContent={contextBarContent}
+                    isAtBottom={isAtBottom}
+                    onAtBottomChange={handleAtBottomChange}
+                    onScrollToBottom={handleScrollToBottom}
+                    approvalBannerContent={approvalBannerContent}
+                    compact={presentation === 'embedded'}
+                  />
+                </div>
+              </div>
             </div>
             {visiblePreview && (
               <div

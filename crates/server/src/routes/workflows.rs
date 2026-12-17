@@ -676,7 +676,7 @@ async fn set_external_access(
 ) -> Result<ResponseJson<MutationResponse<WorkflowTemplateResponse>>, ApiError> {
     let pool = &deployment.db().pool;
     ensure_system_workflows(pool).await?;
-    let changed=sqlx::query("UPDATE workflows SET external_enabled=?, updated_at=datetime('now','subsec') WHERE id=? AND id NOT IN (SELECT workflow_id FROM workflow_attempts)")
+    let changed=sqlx::query("UPDATE workflows SET external_enabled=?, updated_at=datetime('now','subsec') WHERE id=? AND id NOT IN (SELECT workflow_id FROM workflow_attempts) AND NOT EXISTS(SELECT 1 FROM workflow_drafts WHERE confirmation_id=workflows.id)")
         .bind(request.enabled).bind(id).execute(pool).await?.rows_affected();
     if changed == 0 {
         return Err(ApiError::BadRequest(
@@ -738,6 +738,7 @@ pub async fn list_project_workflows(
         r#"
         )
           AND id NOT IN (SELECT workflow_id FROM workflow_attempts)
+          AND NOT EXISTS (SELECT 1 FROM workflow_drafts WHERE confirmation_id=workflows.id)
         ORDER BY
             CASE source WHEN 'system' THEN 0 ELSE 1 END,
             name ASC,
@@ -1095,6 +1096,7 @@ pub async fn persist_workflow_graph(
             updated_at = datetime('now', 'subsec')
         WHERE id = ? AND revision = ?
           AND NOT EXISTS(SELECT 1 FROM workflow_attempts a WHERE a.workflow_id=workflows.id AND a.definition_locked_at IS NOT NULL)
+          AND NOT EXISTS(SELECT 1 FROM workflow_drafts WHERE confirmation_id=workflows.id)
         RETURNING id, source, project_id, name, description, graph_json,
                   revision, external_enabled, main_agent_config_json, main_agent_prompt, created_at, updated_at
         "#,
@@ -1534,6 +1536,7 @@ pub async fn accept_workflow_template_for_issue<W: WorkflowWorkspaceResolver>(
     request: TriggerWorkflowRequest,
     resolver: &W,
 ) -> Result<WorkflowRunResponse, ApiError> {
+    crate::workflow_runtime::composition::ensure_reusable(pool, workflow_id).await?;
     let template = get_workflow_template(pool, workflow_id).await?;
     let project_id: Uuid = sqlx::query_scalar("SELECT project_id FROM local_issues WHERE id=?")
         .bind(request.issue_id)
@@ -1725,6 +1728,7 @@ pub async fn update_workflow_template(
             updated_at = datetime('now', 'subsec')
         WHERE id = ? AND revision = ?
           AND NOT EXISTS(SELECT 1 FROM workflow_attempts a WHERE a.workflow_id=workflows.id AND a.definition_locked_at IS NOT NULL)
+          AND NOT EXISTS(SELECT 1 FROM workflow_drafts WHERE confirmation_id=workflows.id)
         RETURNING id, source, project_id, name, description, graph_json,
                   revision, external_enabled, main_agent_config_json, main_agent_prompt, created_at, updated_at
         "#,
@@ -1793,7 +1797,7 @@ async fn ensure_workflow_definition_editable(
     pool: &SqlitePool,
     workflow_id: Uuid,
 ) -> Result<(), ApiError> {
-    let locked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_attempts WHERE workflow_id=? AND definition_locked_at IS NOT NULL)")
+    let locked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_attempts WHERE workflow_id=?1 AND definition_locked_at IS NOT NULL) OR EXISTS(SELECT 1 FROM workflow_drafts WHERE confirmation_id=?1)")
         .bind(workflow_id).fetch_one(pool).await?;
     if locked {
         return Err(ApiError::Conflict("INSTANCE_DEFINITION_LOCKED: This workflow instance definition is permanently locked after acceptance; edit the publication for future instances".into()));
@@ -1815,6 +1819,7 @@ pub async fn delete_workflow_template(
             "system workflow templates cannot be deleted".to_string(),
         ));
     }
+    ensure_workflow_definition_editable(pool, workflow_id).await?;
 
     sqlx::query("DELETE FROM workflows WHERE id = ?")
         .bind(workflow_id)
@@ -1876,6 +1881,7 @@ async fn list_all_workflows(pool: &SqlitePool) -> Result<Vec<WorkflowTemplateRes
             OR source != 'system'
         )
           AND id NOT IN (SELECT workflow_id FROM workflow_attempts)
+          AND NOT EXISTS (SELECT 1 FROM workflow_drafts WHERE confirmation_id=workflows.id)
         ORDER BY
             CASE source WHEN 'system' THEN 0 ELSE 1 END,
             name ASC,

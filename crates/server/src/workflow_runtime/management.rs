@@ -394,6 +394,7 @@ pub async fn prepare_workflow_main_session<W: WorkflowWorkspaceResolver>(
     static PREPARE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = PREPARE_LOCK.lock().await;
     validate_request_id(&request.request_id)?;
+    super::composition::ensure_reusable(pool, request.workflow_id).await?;
     let hash = request_hash(&request)?;
     let template = workflows::get_workflow_template(pool, request.workflow_id).await?;
     if template
@@ -1327,6 +1328,26 @@ pub async fn submit_workflow(
         .issue_id
         .ok_or_else(|| ApiError::Conflict("Workflow Task was not prepared".into()))?;
     if let Some(session_id) = scope.main_session_id {
+        if submission.action == WorkflowSubmissionAction::Start {
+            let definition: String =
+                sqlx::query_scalar("SELECT graph_json FROM workflows WHERE id=?")
+                    .bind(scope.workflow_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if let Some(message) = super::composition::accept_in(
+                &mut tx,
+                session_id,
+                scope.publication_id,
+                &submission,
+                &definition,
+                run_id,
+                instance_id,
+            )
+            .await?
+            {
+                scope.source_message_id = Some(message);
+            }
+        }
         let attached=sqlx::query("UPDATE workflow_attempts SET main_session_id=?,main_session_bound_at=COALESCE(main_session_bound_at,datetime('now','subsec')),workspace_id=COALESCE(workspace_id,?) WHERE id=? AND (main_session_bound_at IS NULL OR main_session_id=?)")
             .bind(session_id).bind(workspace_id).bind(instance_id).bind(session_id).execute(&mut *tx).await?.rows_affected();
         if attached != 1 {

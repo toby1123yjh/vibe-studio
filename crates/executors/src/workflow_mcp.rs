@@ -22,8 +22,12 @@ pub const TOKEN_ENV: &str = "MCP_WORKFLOW_TOKEN";
 pub const EXECUTABLE_ENV: &str = "VIBE_WORKFLOW_MCP_EXECUTABLE";
 pub const BACKEND_URL_ENV: &str = "VIBE_BACKEND_URL";
 pub const READY_ADDRESS_ENV: &str = "MCP_WORKFLOW_READY_ADDRESS";
+pub const DRAFT_ENV: &str = "VIBE_WORKFLOW_DRAFT";
+pub const DRAFT_TOOL_NAMES: [&str; 3] =
+    ["bindWorkflowSession", "composeWorkflow", "getWorkflowDraft"];
 pub(crate) const SERVER_NAME_PREFIX: &str = "vk_";
-pub const CONTEXT_ENV_KEYS: [&str; 6] = [
+pub const CONTEXT_ENV_KEYS: [&str; 7] = [
+    DRAFT_ENV,
     SESSION_ID_ENV,
     AGENT_RUN_ID_ENV,
     TURN_ID_ENV,
@@ -105,6 +109,7 @@ pub fn token_hash(token: &str) -> String {
 pub struct ScopedWorkflowMcp {
     pub executable: PathBuf,
     pub server_name: String,
+    pub draft: bool,
 }
 
 impl ScopedWorkflowMcp {
@@ -148,6 +153,7 @@ impl ScopedWorkflowMcp {
         Ok(Some(Self {
             executable,
             server_name: format!("{SERVER_NAME_PREFIX}{}", run_id.simple()),
+            draft: env.get(DRAFT_ENV).is_some(),
         }))
     }
 

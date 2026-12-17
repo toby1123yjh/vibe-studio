@@ -614,6 +614,12 @@ async fn setup_workflow_pool() -> SqlitePool {
     .execute(&pool)
     .await
     .expect("apply workflow management schema");
+    sqlx::raw_sql(include_str!(
+        "../../db/migrations/20261216000000_conversation_workflow.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("apply conversation workflow schema");
 
     for statement in [
         "CREATE TABLE local_project_metadata(project_id BLOB PRIMARY KEY,organization_id BLOB NOT NULL,color TEXT NOT NULL,sort_order INTEGER NOT NULL)",

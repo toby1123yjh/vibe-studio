@@ -25,8 +25,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    AGENT_RUN_ID_ENV, READY_ADDRESS_ENV, SESSION_ID_ENV, ScopedWorkflowMcp, TOKEN_ENV, TURN_ID_ENV,
-    WORKFLOW_TOOL_NAMES, launch_error, valid_token,
+    AGENT_RUN_ID_ENV, DRAFT_ENV, DRAFT_TOOL_NAMES, READY_ADDRESS_ENV, SESSION_ID_ENV,
+    ScopedWorkflowMcp, TOKEN_ENV, TURN_ID_ENV, WORKFLOW_TOOL_NAMES, launch_error, valid_token,
 };
 use crate::{
     env::ExecutionEnv,
@@ -72,6 +72,7 @@ pub struct WorkflowMcpReadiness {
     completion: oneshot::Receiver<ReadyResult>,
     listener_task: JoinHandle<()>,
     startup_deadline: Instant,
+    draft: bool,
 }
 
 impl fmt::Debug for WorkflowMcpReadiness {
@@ -122,23 +123,26 @@ impl WorkflowMcpReadiness {
         env.insert(READY_ADDRESS_ENV, address.to_string());
         let startup_deadline = Instant::now() + timeout;
         let (completion_tx, completion) = oneshot::channel();
+        let draft = env.get(DRAFT_ENV).is_some();
         let listener_task = tokio::spawn(async move {
-            let result = tokio::time::timeout_at(startup_deadline, accept_once(listener, scope))
-                .await
-                .unwrap_or(Err(
-                    "Workflow MCP tools were not loaded before the startup timeout",
-                ));
+            let result =
+                tokio::time::timeout_at(startup_deadline, accept_once(listener, scope, draft))
+                    .await
+                    .unwrap_or(Err(
+                        "Workflow MCP tools were not loaded before the startup timeout",
+                    ));
             let _ = completion_tx.send(result);
         });
         Ok(Some(Self {
             completion,
             listener_task,
             startup_deadline,
+            draft,
         }))
     }
 
-    pub fn startup_deadline(&self) -> Instant {
-        self.startup_deadline
+    pub fn startup_deadline(&self) -> Option<Instant> {
+        (!self.draft).then_some(self.startup_deadline)
     }
 
     /// Bound only native initialization/session creation, never a running Agent
@@ -166,9 +170,19 @@ impl WorkflowMcpReadiness {
     pub async fn wait(mut self, cancel: &CancellationToken) -> Result<(), ExecutorError> {
         let result = tokio::select! {
             biased;
-            _ = cancel.cancelled() => Err("Workflow MCP startup was cancelled"),
+            _ = cancel.cancelled() => return Err(launch_error("Workflow MCP startup was cancelled")),
             result = &mut self.completion => result.unwrap_or(Err("Workflow MCP readiness listener stopped")),
+            _ = tokio::time::sleep(Duration::from_secs(3)), if self.draft => Err("Optional workflow tools did not respond"),
         };
+        if self.draft
+            && let Err(reason) = result
+        {
+            tracing::warn!(
+                reason,
+                "Continuing conversation without workflow draft tools"
+            );
+            return Ok(());
+        }
         result.map_err(launch_error)
     }
 
@@ -183,7 +197,7 @@ impl WorkflowMcpReadiness {
     }
 }
 
-async fn accept_once(listener: TcpListener, scope: Scope) -> ReadyResult {
+async fn accept_once(listener: TcpListener, scope: Scope, draft: bool) -> ReadyResult {
     let (mut stream, peer) = listener
         .accept()
         .await
@@ -202,7 +216,7 @@ async fn accept_once(listener: TcpListener, scope: Scope) -> ReadyResult {
         || proof.agent_run_id != scope.agent_run_id
         || proof.turn_id != scope.turn_id
         || proof.application_version != env!("CARGO_PKG_VERSION")
-        || !exact_tools(&proof.tools)
+        || !exact_tools(&proof.tools, draft)
         || !constant_time_equal(
             proof.proof.as_bytes(),
             calculate_proof(&scope, &challenge, &proof).as_bytes(),
@@ -265,9 +279,9 @@ impl WorkflowMcpReadyReporter {
     }
 
     pub async fn report_listed_tools(&self, tools: Vec<String>) -> Result<(), std::io::Error> {
-        if !exact_tools(&tools) {
+        if !exact_tools(&tools, false) && !exact_tools(&tools, true) {
             return Err(std::io::Error::other(
-                "Workflow MCP tool discovery must contain exactly the six scoped tools",
+                "Workflow MCP tool discovery must match a scoped tool set",
             ));
         }
         self.reported
@@ -281,9 +295,6 @@ impl WorkflowMcpReadyReporter {
     }
 
     async fn report(&self, tools: Vec<String>) -> ReadyResult {
-        if !exact_tools(&tools) {
-            return Err("Workflow MCP tool discovery must contain exactly the six scoped tools");
-        }
         let mut stream = TcpStream::connect(self.address)
             .await
             .map_err(|_| "Workflow MCP readiness listener is unavailable")?;
@@ -308,9 +319,13 @@ impl WorkflowMcpReadyReporter {
     }
 }
 
-fn exact_tools(tools: &[String]) -> bool {
+fn exact_tools(tools: &[String], draft: bool) -> bool {
     let mut actual = tools.iter().map(String::as_str).collect::<Vec<_>>();
-    let mut expected = WORKFLOW_TOOL_NAMES;
+    let mut expected = if draft {
+        DRAFT_TOOL_NAMES.to_vec()
+    } else {
+        WORKFLOW_TOOL_NAMES.to_vec()
+    };
     actual.sort_unstable();
     expected.sort_unstable();
     actual == expected
@@ -454,6 +469,48 @@ mod tests {
 
     fn tools() -> Vec<String> {
         WORKFLOW_TOOL_NAMES.into_iter().map(str::to_owned).collect()
+    }
+
+    #[tokio::test]
+    async fn optional_draft_timeout_keeps_chat_alive_but_respects_cancellation() {
+        let executable = tempfile::NamedTempFile::new().unwrap();
+        let mut env = super::super::test_env(executable.path());
+        env.insert(DRAFT_ENV, "1");
+        for cancelled in [false, true] {
+            let readiness =
+                WorkflowMcpReadiness::start_with_timeout(&mut env, Duration::from_millis(10))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert!(readiness.startup_deadline().is_none());
+            let cancel = CancellationToken::new();
+            if cancelled {
+                cancel.cancel();
+            }
+            assert_eq!(readiness.wait(&cancel).await.is_err(), cancelled);
+        }
+    }
+
+    #[tokio::test]
+    async fn draft_readiness_accepts_only_the_composition_router() {
+        let executable = tempfile::NamedTempFile::new().unwrap();
+        for draft in [true, false] {
+            let mut env = super::super::test_env(executable.path());
+            if draft {
+                env.insert(DRAFT_ENV, "1");
+            }
+            let readiness = WorkflowMcpReadiness::start(&mut env)
+                .await
+                .unwrap()
+                .unwrap();
+            let listed = DRAFT_TOOL_NAMES.into_iter().map(str::to_owned).collect();
+            let sent = reporter(&env).report_listed_tools(listed).await;
+            assert_eq!(sent.is_ok(), draft);
+            assert_eq!(
+                readiness.wait(&CancellationToken::new()).await.is_ok(),
+                draft
+            );
+        }
     }
 
     #[tokio::test]

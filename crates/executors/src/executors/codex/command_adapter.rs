@@ -26,7 +26,8 @@ pub(crate) fn append_workflow_mcp(
         serde_json::to_string(&config.executable.to_string_lossy()).expect("path serializes");
     let args = serde_json::to_string(&config.args()).expect("arguments serialize");
     let env_vars = serde_json::to_string(&FORWARDED_ENV_KEYS).expect("environment names serialize");
-    parts.extend_args(["-c".into(), format!("mcp_servers.{}={{command={command},args={args},env_vars={env_vars},enabled=true,required=true}}", config.server_name)])
+    let required = !config.draft;
+    parts.extend_args(["-c".into(), format!("mcp_servers.{}={{command={command},args={args},env_vars={env_vars},enabled=true,required={required}}}", config.server_name)])
 }
 
 /// Apply the selected run effort before app-server loads native configuration.
@@ -270,5 +271,13 @@ mod tests {
         assert!(debug.contains(crate::workflow_mcp::TOKEN_ENV));
         assert!(!debug.contains(env.get(crate::workflow_mcp::TOKEN_ENV).unwrap()));
         assert!(debug.contains("required=true"));
+        let mut draft_env = env;
+        draft_env.insert(crate::workflow_mcp::DRAFT_ENV, "1");
+        let optional = ScopedWorkflowMcp::from_execution_env(&draft_env).unwrap();
+        let draft = append_workflow_mcp(
+            CommandParts::new("codex".into(), vec!["app-server".into()]),
+            optional.as_ref(),
+        );
+        assert!(format!("{draft:?}").contains("required=false"));
     }
 }

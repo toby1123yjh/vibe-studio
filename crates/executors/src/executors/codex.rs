@@ -1132,7 +1132,7 @@ impl Codex {
         let readiness = WorkflowMcpReadiness::start(&mut launch_env).await?;
         let startup_deadline = readiness
             .as_ref()
-            .map(WorkflowMcpReadiness::startup_deadline);
+            .and_then(WorkflowMcpReadiness::startup_deadline);
         let prompt_gate = WorkflowPromptGate::new(readiness.is_some());
         let command_parts =
             command_adapter::append_runtime_reasoning_overrides(command_parts, self);

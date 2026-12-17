@@ -516,7 +516,7 @@ impl AcpAgentHarness {
         let mut exit_signal_tx = exit_signal;
         let startup_deadline = workflow_readiness
             .as_ref()
-            .map(WorkflowMcpReadiness::startup_deadline);
+            .and_then(WorkflowMcpReadiness::startup_deadline);
 
         // Run ACP client in a LocalSet
         tokio::task::spawn_blocking(move || {

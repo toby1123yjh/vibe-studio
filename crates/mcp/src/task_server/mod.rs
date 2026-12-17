@@ -114,9 +114,13 @@ impl McpServer {
         if matches!(self.mode(), McpMode::Workflow(_)) {
             // The durable backend binding, never cwd, supplies current ancestry.
             // Revalidate on every call: the first submission can add an instance.
-            self.workflow_request("workflow_context", &serde_json::json!({}))
+            let context = self
+                .workflow_request("workflow_context", &serde_json::json!({}))
                 .await
                 .map_err(|error| anyhow::anyhow!("{}: {}", error.code, error.message))?;
+            if context.get("mode").and_then(serde_json::Value::as_str) == Some("draft") {
+                self.tool_router = Self::workflow_draft_tools_router();
+            }
             return Ok(self);
         }
         let context = self.fetch_context_at_startup().await?;

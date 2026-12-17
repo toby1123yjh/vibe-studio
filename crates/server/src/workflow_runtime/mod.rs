@@ -1,4 +1,5 @@
 pub mod arena;
+pub mod composition;
 pub mod condition_router;
 pub mod envelope;
 pub mod file_context;

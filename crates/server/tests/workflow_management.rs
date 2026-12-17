@@ -24,6 +24,7 @@ use server::{
             ArenaWinnerExecution, ArenaWinnerRequest, NoopWorkflowArenaCreator,
             WorkflowArenaWinnerApplier,
         },
+        composition::{self, Confirm, DraftView, Edit},
         management::{
             self, AcceptedWorkflowSubmission, PrepareWorkflowMainSessionRequest,
             WorkflowActivePolicy, WorkflowDispatchRequest, WorkflowMainSessionView,
@@ -566,6 +567,300 @@ fn main_caller(session_id: Uuid) -> WorkflowManagementCaller {
         turn_id: None,
         token_hash: None,
     }
+}
+
+async fn draft_conversation(fixture: &Fixture) -> (Uuid, DraftView, WorkflowManagementCaller) {
+    let session = Uuid::new_v4();
+    let pool = &fixture.pool;
+    let workspace = fixture.resolver.workspace_id;
+    sqlx::query("INSERT INTO sessions(id,workspace_id,name,executor) VALUES(?,?,'Existing conversation','CODEX')")
+        .bind(session).bind(workspace).execute(pool).await.unwrap();
+    sqlx::query("UPDATE session_project_memberships SET project_id=? WHERE session_id=?")
+        .bind(fixture.project_id)
+        .bind(session)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(composition::read(pool, session).await.unwrap().is_none());
+    let run = Uuid::new_v4();
+    let turn = Uuid::new_v4();
+    let attempt = Uuid::new_v4();
+    let message = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_runs(id,session_id,workspace_id,request_id,idempotency_key,correlation_id,schema_version,payload_version,runtime_profile_id,provider_id,workspace_mode,workspace_path,status,request_envelope) VALUES (?,?,?,?,?,?,1,1,'CODEX:DEFAULT','codex','shared_workspace','fixture','running','{}')")
+        .bind(run).bind(session).bind(workspace).bind(message).bind(run.to_string()).bind(run).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO agent_turns(id,agent_run_id,request_id,intent,input_message) VALUES (?,?,?,'follow_up',?)")
+        .bind(turn).bind(run).bind(message).bind(json!({"role":"user","message_id":message,"content":"Plan a refund workflow"}).to_string()).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO agent_run_attempts(id,agent_run_id,turn_id,request_id,idempotency_key,attempt_number,mode,transport,schema_version,payload_version,capability_snapshot,request_envelope,status) VALUES (?,?,?,?,?,1,'resume','app_server_jsonrpc',1,1,'{}','{}','running')")
+        .bind(attempt).bind(run).bind(turn).bind(message).bind(run.to_string()).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO workflow_draft_launches(main_agent_config_json,token_hash,agent_run_id,turn_id,run_attempt_id,message_id,session_id,project_id,workspace_id) VALUES (?,'test-draft',?,?,?,?,?,?,?)")
+        .bind(json!({"executor":"CODEX"}).to_string()).bind(run).bind(turn).bind(attempt).bind(message).bind(session)
+        .bind(fixture.project_id).bind(workspace).execute(pool).await.unwrap();
+    let caller = WorkflowManagementCaller::MainSession {
+        session_id: session,
+        agent_run_id: Some(run),
+        turn_id: Some(turn),
+        token_hash: Some("test-draft".into()),
+    };
+    assert_eq!(
+        composition::mcp(pool, &caller, "workflow_context", &json!({}))
+            .await
+            .unwrap(),
+        Some(json!({"mode":"draft"}))
+    );
+    assert!(composition::read(pool, session).await.unwrap().is_none());
+    let first_read = composition::mcp(pool, &caller, "getWorkflowDraft", &json!({}))
+        .await
+        .unwrap()
+        .unwrap();
+    let draft = composition::read(pool, session).await.unwrap().unwrap();
+    assert_eq!(first_read["draftId"], json!(draft.draft_id));
+    assert_eq!(draft.revision, 0);
+    assert_eq!(
+        composition::open(pool, session).await.unwrap().draft_id,
+        draft.draft_id
+    );
+    (session, draft, caller)
+}
+
+fn draft_edit(draft: &DraftView, request: &str, operations: serde_json::Value) -> Edit {
+    serde_json::from_value(json!({"draftId":draft.draft_id,"baseRevision":draft.revision,"requestId":request,"operations":operations})).unwrap()
+}
+
+fn confirm_version(draft: &DraftView) -> Confirm {
+    Confirm {
+        draft_id: draft.draft_id,
+        confirmed_revision: draft.revision,
+    }
+}
+
+fn initial_operations() -> serde_json::Value {
+    json!([
+        {"op":"setGoal","text":"Implement refund and both pages"},
+        {"op":"addNode","nodeId":"API","name":"API","prompt":"Build API","executor":{"executor":"CODEX"}},
+        {"op":"addNode","nodeId":"A","name":"Order","prompt":"Update order","executor":{"executor":"CODEX"}},
+        {"op":"addNode","nodeId":"B","name":"Support","prompt":"Update support","executor":{"executor":"CODEX"}},
+        {"op":"addNode","nodeId":"T","name":"Integration","prompt":"Test both pages","executor":{"executor":"CODEX"}},
+        {"op":"connect","source":"Start","target":"API"},
+        {"op":"connect","source":"API","target":"A"},
+        {"op":"connect","source":"API","target":"B"},
+        {"op":"connect","source":"A","target":"T"},
+        {"op":"connect","source":"B","target":"T"},
+        {"op":"connect","source":"T","target":"End"}
+    ])
+}
+
+#[tokio::test]
+async fn composition_preserves_manual_edits_and_runs_the_confirmed_graph_once() {
+    let fixture = Fixture::new(false).await;
+    let pool = &fixture.pool;
+    let (session, draft, caller) = draft_conversation(&fixture).await;
+    let context = composition::mcp(pool, &caller, "workflow_context", &json!({}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(context["mode"], "draft");
+    let initial = draft_edit(&draft, "first", initial_operations());
+    let version = composition::mcp(pool, &caller, "composeWorkflow", &json!(initial))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(version["revision"], 1);
+    let first = composition::edit(pool, session, initial, Some(&caller))
+        .await
+        .unwrap();
+    assert_eq!(first.revision, 1);
+    assert!(
+        composition::edit(
+            pool,
+            session,
+            draft_edit(&draft, "first", json!([])),
+            Some(&caller)
+        )
+        .await
+        .is_err()
+    );
+    let change = json!([{"op":"setExecutor","nodeId":"B","executor":{"executor":"OPENCODE"}}]);
+    let second = composition::edit(pool, session, draft_edit(&first, "manual", change), None)
+        .await
+        .unwrap();
+    assert!(
+        composition::confirm(pool, session, confirm_version(&first))
+            .await
+            .is_err()
+    );
+    let proposed = json!([{"op":"setExecutor","nodeId":"B","executor":{"executor":"CODEX"}}]);
+    assert!(
+        composition::edit(
+            pool,
+            session,
+            draft_edit(&second, "overwrite", proposed),
+            Some(&caller)
+        )
+        .await
+        .is_err()
+    );
+    let update = json!([
+        {"op":"setGoal","text":"Reuse refund API and test partial refunds"},
+        {"op":"replaceInput","nodeId":"A","fromNode":"API","file":"refund.yaml"},
+        {"op":"replaceInput","nodeId":"B","fromNode":"API","file":"refund.yaml"},
+        {"op":"disconnect","source":"Start","target":"API"},
+        {"op":"disconnect","source":"API","target":"A"},
+        {"op":"disconnect","source":"API","target":"B"},
+        {"op":"connect","source":"Start","target":"A"},
+        {"op":"connect","source":"Start","target":"B"},
+        {"op":"removeNode","nodeId":"API"},
+        {"op":"addCheck","nodeId":"T","case":"partial refund"}
+    ]);
+    assert!(
+        composition::edit(
+            pool,
+            session,
+            draft_edit(&first, "stale", update.clone()),
+            Some(&caller)
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        composition::edit(
+            pool,
+            session,
+            draft_edit(&second, "missing", update.clone()),
+            Some(&caller)
+        )
+        .await
+        .is_err()
+    );
+    tokio::fs::write(fixture._directory.path().join("refund.yaml"), "refund")
+        .await
+        .unwrap();
+    let third = composition::edit(
+        pool,
+        session,
+        draft_edit(&second, "revision", update),
+        Some(&caller),
+    )
+    .await
+    .unwrap();
+    assert_eq!(third.revision, 3);
+    assert_eq!(fixture.count("workflow_runs").await, 0);
+    let forged =
+        json!({"draftId":third.draft_id,"confirmedRevision":3,"confirmationId":Uuid::new_v4()});
+    assert!(
+        composition::mcp(pool, &caller, "bindWorkflowSession", &forged)
+            .await
+            .is_err()
+    );
+    let saved =
+        composition::save_template(pool, session, confirm_version(&third), "Refund template")
+            .await
+            .unwrap();
+    let template = workflows::get_workflow_template(pool, saved).await.unwrap();
+    assert!(!template.graph_json.contains("session_id"));
+    let (left, right) = tokio::join!(
+        composition::confirm(pool, session, confirm_version(&third)),
+        composition::confirm(pool, session, confirm_version(&third))
+    );
+    let accepted = left.unwrap();
+    assert_eq!(accepted.run_id, right.unwrap().run_id);
+    assert_eq!(fixture.count("workflow_runs").await, 1);
+    assert!(
+        composition::cancel(pool, session, accepted.confirmation_id.unwrap())
+            .await
+            .is_err()
+    );
+    let context = management::read_workflow_context(pool, session)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(context.main_session_id, session);
+    assert_eq!(context.instance_id, accepted.instance_id);
+    assert_eq!(context.latest_run_id, accepted.run_id);
+    let run_id = accepted.run_id.unwrap();
+    let (input, graph): (String, String) =
+        sqlx::query_as("SELECT input_text,graph_snapshot FROM workflow_runs WHERE id=?")
+            .bind(run_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(input, third.draft.goal);
+    let graph: workflow::WorkflowGraph = serde_json::from_str(&graph).unwrap();
+    let support = graph.nodes.iter().find(|node| node.id == "B").unwrap();
+    assert_eq!(
+        support.data.executor_config.as_ref().unwrap()["executor"],
+        "OPENCODE"
+    );
+    assert!(!graph.nodes.iter().any(|node| node.id == "API"));
+    let sessions: std::collections::HashSet<_> = graph
+        .nodes
+        .iter()
+        .filter_map(|node| node.data.session_id.clone())
+        .collect();
+    assert_eq!(sessions.len(), 3);
+    assert!(!sessions.contains(&session.to_string()));
+    let agent = fixture.agent(None);
+    fixture.dispatch(run_id, &agent).await;
+    let calls = agent.calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls.last().unwrap().node_id, "T");
+    assert!(calls.last().unwrap().prompt.contains("partial refund"));
+}
+
+#[tokio::test]
+async fn composition_changed_material_and_wrong_goal_cannot_start_work() {
+    let fixture = Fixture::new(false).await;
+    let pool = &fixture.pool;
+    let (session, draft, caller) = draft_conversation(&fixture).await;
+    let mut operations = initial_operations();
+    operations[1]["materials"] = json!(["input.md"]);
+    let path = fixture._directory.path().join("input.md");
+    tokio::fs::write(&path, "original").await.unwrap();
+    let saved = composition::edit(
+        pool,
+        session,
+        draft_edit(&draft, "first", operations),
+        Some(&caller),
+    )
+    .await
+    .unwrap();
+    let confirmation = composition::bind(pool, session, &confirm_version(&saved))
+        .await
+        .unwrap();
+    assert!(start_wrong_goal(pool, session).await.is_err());
+    tokio::fs::write(&path, "different").await.unwrap();
+    assert!(
+        composition::confirm(pool, session, confirm_version(&saved))
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.count("workflow_runs").await, 0);
+    assert_eq!(fixture.count("workflow_attempts").await, 0);
+    let reopened = composition::cancel(pool, session, confirmation)
+        .await
+        .unwrap();
+    assert!(reopened.confirmation_id.is_none());
+    assert!(
+        composition::confirm(pool, session, confirm_version(&saved))
+            .await
+            .is_err()
+    );
+    assert!(
+        management::read_workflow_context(pool, session)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+async fn start_wrong_goal(
+    pool: &SqlitePool,
+    session: Uuid,
+) -> Result<AcceptedWorkflowSubmission, ApiError> {
+    let request: WorkflowSubmission = serde_json::from_value(
+        json!({"request_id":"unexpected","action":"start","input_text":"Change the whole project"}),
+    )
+    .unwrap();
+    management::submit_workflow(pool, &main_caller(session), request, None, "main_agent").await
 }
 
 fn instance_caller(instance_id: Uuid) -> WorkflowManagementCaller {

@@ -1064,7 +1064,7 @@ impl ClaudeCode {
         let workflow_scoped = readiness.is_some();
         let startup_deadline = readiness
             .as_ref()
-            .map(crate::workflow_mcp::WorkflowMcpReadiness::startup_deadline);
+            .and_then(crate::workflow_mcp::WorkflowMcpReadiness::startup_deadline);
         let prompt_gate = crate::workflow_mcp::WorkflowPromptGate::new(workflow_scoped);
         let (program_path, args) = command_parts.into_resolved().await?;
         let combined_prompt = self.append_prompt.combine_prompt(prompt);

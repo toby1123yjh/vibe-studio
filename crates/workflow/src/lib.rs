@@ -1,3 +1,4 @@
+pub mod composition;
 pub mod dispatch;
 pub mod events;
 pub mod files;

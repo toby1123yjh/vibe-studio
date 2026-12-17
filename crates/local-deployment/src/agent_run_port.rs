@@ -188,7 +188,12 @@ impl FrozenDirectProviderLaunchSpec {
     }
 
     fn with_workflow_prompt(mut self, main_prompt: Option<String>) -> Self {
-        if let Some(main_prompt) = main_prompt {
+        if self.env.get(workflow_mcp::DRAFT_ENV).is_some() {
+            self.prompt = format!(
+                "Handle questions and simple tasks directly. Decide whether this request benefits from multiple agents, for example independent changes followed by integration. When useful or explicitly requested, propose a workflow without waiting for the user to open a canvas. Respect requests for discussion only or single-agent work. For a new workflow or a revision, call getWorkflowDraft, then composeWorkflow using its draftId, baseRevision, executor choices and a fresh requestId. Include setGoal and complete Start-to-End paths. Preserve manual choices and reread on conflict. Briefly describe the changes and wait for the user's confirmation click before any delegated work. If workflow tools are unavailable, continue the conversation normally without claiming to have planned or started a workflow.\n\nUser input:\n{}",
+                self.prompt,
+            );
+        } else if let Some(main_prompt) = main_prompt {
             self.prompt = format!(
                 "{main_prompt}\n\nWorkflow management instructions:\nUse workflow_context and workflow_get for current verified facts. Submit work only for an explicit user execution/retry/rework request; keep the same request_id on an uncertain reply. The runtime, not this Agent, dispatches Nodes and controls graph transitions. Notifications and reading results do not authorise another execution or human approval. Stop confirmation is separate from business outcome. Never ask the user for the scoped MCP credential or expose it.\n\nUser input:\n{}",
                 self.prompt,
@@ -938,24 +943,32 @@ impl LocalAgentRunPort {
             WorkflowMainSessionBinding::find_by_session_id(&self.db.pool, request.session_id)
                 .await
                 .map_err(port_database)?;
-        let Some(binding) = binding else {
+        if let Some(binding) = &binding {
+            if binding.actual_main_run_attempt_id == Some(attempt.run_attempt_id) {
+                return Ok(None);
+            }
+            let captured: ExecutorConfig = serde_json::from_str(&binding.main_agent_config_json)
+                .map_err(|_| {
+                    AgentRunPortError::Rejected(
+                        "Captured workflow main Agent configuration is invalid".into(),
+                    )
+                })?;
+            if !workflow_mcp::matches_snapshot(&captured, &attempt.executor_config) {
+                return Err(AgentRunPortError::Rejected(
+                    "Workflow main Agent configuration cannot change after preparation".into(),
+                ));
+            }
+        } else if !self.can_offer_draft(request).await? {
             return Ok(Some((env, None)));
+        }
+        let (executable, backend_url) = match self.validate_workflow_mcp_launch().await {
+            Ok(launch) => launch,
+            Err(error) if binding.is_none() => {
+                tracing::warn!(%error, "Continuing conversation without optional workflow tools");
+                return Ok(Some((env, None)));
+            }
+            Err(error) => return Err(error),
         };
-        if binding.actual_main_run_attempt_id == Some(attempt.run_attempt_id) {
-            return Ok(None);
-        }
-        let captured: ExecutorConfig = serde_json::from_str(&binding.main_agent_config_json)
-            .map_err(|_| {
-                AgentRunPortError::Rejected(
-                    "Captured workflow main Agent configuration is invalid".into(),
-                )
-            })?;
-        if !workflow_mcp::matches_snapshot(&captured, &attempt.executor_config) {
-            return Err(AgentRunPortError::Rejected(
-                "Workflow main Agent configuration cannot change after preparation".into(),
-            ));
-        }
-        let (executable, backend_url) = self.validate_workflow_mcp_launch().await?;
         // Settle previous terminal attempts through the actual process registry.
         // A completed reply alone is not proof that its MCP can no longer act.
         let prior: Vec<Uuid> = sqlx::query_scalar(
@@ -964,8 +977,18 @@ impl LocalAgentRunPort {
         for attempt_id in prior {
             self.reconcile_terminal_process(attempt_id).await?;
         }
-        let Some((token, prompt)) = self.issue_workflow_mcp_token(request, attempt).await? else {
-            return Ok(None);
+        let (token, prompt) = if binding.is_none() {
+            let Some(token) = self.issue_draft_token(request, attempt).await? else {
+                return Ok(None);
+            };
+            env.insert(workflow_mcp::DRAFT_ENV, "1");
+            (token, None)
+        } else {
+            let Some((token, prompt)) = self.issue_workflow_mcp_token(request, attempt).await?
+            else {
+                return Ok(None);
+            };
+            (token, Some(prompt))
         };
         env.insert(workflow_mcp::EXECUTABLE_ENV, executable.to_string_lossy());
         env.insert(workflow_mcp::BACKEND_URL_ENV, backend_url);
@@ -976,7 +999,114 @@ impl LocalAgentRunPort {
         );
         env.insert(workflow_mcp::TURN_ID_ENV, request.turn_id.to_string());
         env.insert(workflow_mcp::TOKEN_ENV, token);
-        Ok(Some((env, Some(prompt))))
+        Ok(Some((env, prompt)))
+    }
+
+    async fn can_offer_draft(
+        &self,
+        request: &AgentRunRequestEnvelope,
+    ) -> Result<bool, AgentRunPortError> {
+        if request.input.role != AgentRuntimeMessageRole::User
+            || request.intent == AgentRunIntent::Review
+        {
+            return Ok(false);
+        }
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM workflow_composable_sessions WHERE session_id=? AND workspace_id=?)",
+        )
+        .bind(request.session_id)
+        .bind(request.workspace.workspace_id)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(port_database)
+    }
+
+    async fn issue_draft_token(
+        &self,
+        request: &AgentRunRequestEnvelope,
+        attempt: &RunAttemptRequest,
+    ) -> Result<Option<String>, AgentRunPortError> {
+        let rejected = || {
+            AgentRunPortError::Rejected(
+                "Workflow draft no longer belongs to this project turn".into(),
+            )
+        };
+        if request.input.role != AgentRuntimeMessageRole::User
+            || request.intent == AgentRunIntent::Review
+            || request.session_id != attempt.session_id
+            || request.turn_id != attempt.turn_id
+            || request.agent_run_id != attempt.agent_run_id
+            || request.workspace != attempt.workspace
+        {
+            return Err(rejected());
+        }
+        let mut tx = self
+            .db
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(port_database)?;
+        let current = sqlx::query(
+            "SELECT d.project_id,l.run_attempt_id,t.input_message,a.request_envelope
+             FROM workflow_composable_sessions d
+             LEFT JOIN workflow_draft_launches l ON l.session_id=d.session_id
+             JOIN agent_runs r ON r.session_id=d.session_id AND r.workspace_id=d.workspace_id
+             JOIN agent_turns t ON t.agent_run_id=r.id
+             JOIN agent_run_attempts a ON a.agent_run_id=r.id AND a.turn_id=t.id
+             JOIN agent_process_registry p ON p.run_attempt_id=a.id
+             WHERE d.session_id=? AND d.workspace_id=? AND r.id=? AND t.id=? AND a.id=?
+               AND p.registry_status='reserved'
+               AND p.pid IS NULL AND p.host_pid IS NULL AND p.host_endpoint IS NULL AND p.host_token IS NULL
+               AND a.status NOT IN ('succeeded','failed','cancelled','crashed','audit_failed')
+               AND r.status NOT IN ('succeeded','failed','cancelled','crashed','audit_failed')",
+        ).bind(request.session_id).bind(request.workspace.workspace_id).bind(request.agent_run_id)
+            .bind(request.turn_id).bind(attempt.run_attempt_id)
+            .fetch_optional(&mut *tx).await.map_err(port_database)?.ok_or_else(rejected)?;
+        if current
+            .try_get::<Option<Uuid>, _>("run_attempt_id")
+            .map_err(port_database)?
+            == Some(attempt.run_attempt_id)
+        {
+            return Ok(None);
+        }
+        if current
+            .try_get::<Json<CanonicalMessage>, _>("input_message")
+            .map_err(port_database)?
+            .0
+            != request.input
+            || current
+                .try_get::<Json<RunAttemptRequest>, _>("request_envelope")
+                .map_err(port_database)?
+                .0
+                != *attempt
+        {
+            return Err(rejected());
+        }
+        let mut bytes = [0_u8; 32];
+        OsRng.fill_bytes(&mut bytes);
+        let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        sqlx::query(
+            "INSERT INTO workflow_draft_launches
+             (session_id,project_id,workspace_id,agent_run_id,turn_id,run_attempt_id,message_id,token_hash,main_agent_config_json)
+             VALUES (?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(session_id) DO UPDATE SET
+                 project_id=excluded.project_id,workspace_id=excluded.workspace_id,
+                 agent_run_id=excluded.agent_run_id,turn_id=excluded.turn_id,
+                 run_attempt_id=excluded.run_attempt_id,message_id=excluded.message_id,
+                 token_hash=excluded.token_hash,main_agent_config_json=excluded.main_agent_config_json",
+        )
+        .bind(request.session_id)
+        .bind(current.try_get::<Uuid,_>("project_id").map_err(port_database)?)
+        .bind(request.workspace.workspace_id)
+        .bind(request.agent_run_id)
+        .bind(request.turn_id)
+        .bind(attempt.run_attempt_id)
+        .bind(request.input.message_id)
+        .bind(workflow_mcp::token_hash(&token))
+        .bind(Json(&attempt.executor_config))
+        .execute(&mut *tx).await.map_err(port_database)?;
+        tx.commit().await.map_err(port_database)?;
+        Ok(Some(token))
     }
 
     /// Raw credentials are only returned to this ephemeral launch. A write
@@ -4352,6 +4482,7 @@ mod tests {
                 FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
             );
             CREATE TABLE session_project_memberships (session_id BLOB PRIMARY KEY, project_id BLOB NOT NULL);
+            CREATE TABLE workflow_drafts (session_id BLOB PRIMARY KEY,confirmation_id BLOB,project_id BLOB,workspace_id BLOB,run_attempt_id BLOB,token_hash TEXT,agent_run_id BLOB,turn_id BLOB,message_id BLOB,main_agent_config_json TEXT);
             CREATE TABLE workflows (id BLOB PRIMARY KEY, project_id BLOB);
             CREATE TABLE tasks (id BLOB PRIMARY KEY, project_id BLOB NOT NULL);
             CREATE TABLE workflow_attempts (id BLOB PRIMARY KEY,workflow_id BLOB,workspace_id BLOB,main_session_id BLOB,task_id BLOB,latest_run_id BLOB);
@@ -4859,6 +4990,164 @@ mod tests {
             .await
             .unwrap();
         (request, attempt)
+    }
+
+    async fn draft_candidate() -> (
+        LocalAgentRunPort,
+        AgentRunRequestEnvelope,
+        RunAttemptRequest,
+    ) {
+        let port = LocalAgentRunPort::new(setup_runtime_db().await);
+        let (request, attempt) = persisted_codex_run(&port.db).await;
+        let project = Uuid::new_v4();
+        sqlx::raw_sql(
+            "CREATE TABLE projects (id BLOB PRIMARY KEY);
+             CREATE TABLE node_executions (session_id BLOB);
+             CREATE TABLE workflow_split_subtasks (session_id BLOB);
+             CREATE TABLE agent_task_bindings (task_id BLOB, session_id BLOB);
+             ALTER TABLE tasks ADD COLUMN parent_task_id BLOB;
+             ALTER TABLE workflows ADD COLUMN graph_json TEXT;",
+        )
+        .execute(&port.db.pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../db/migrations/20261216010000_workflow_draft_launches.sql"
+        ))
+        .execute(&port.db.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO projects VALUES (?)")
+            .bind(project)
+            .execute(&port.db.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO session_project_memberships VALUES (?,?)")
+            .bind(request.session_id)
+            .bind(project)
+            .execute(&port.db.pool)
+            .await
+            .unwrap();
+        (port, request, attempt)
+    }
+
+    #[tokio::test]
+    async fn draft_preflight_failure_preserves_ordinary_conversation() {
+        let (port, request, attempt) = draft_candidate().await;
+        sqlx::raw_sql(
+            "CREATE TABLE workspace_repos (workspace_id BLOB, repo_id BLOB);
+             CREATE TABLE repos (id BLOB, path TEXT, name TEXT, display_name TEXT,
+               setup_script TEXT, cleanup_script TEXT, archive_script TEXT, copy_files TEXT,
+               parallel_setup_script INTEGER, dev_server_script TEXT, default_target_branch TEXT,
+               default_working_dir TEXT, created_at TEXT, updated_at TEXT);",
+        )
+        .execute(&port.db.pool)
+        .await
+        .unwrap();
+        let workspace = Workspace {
+            id: request.workspace.workspace_id,
+            container_ref: None,
+            workspace_kind: Default::default(),
+            container_ownership: Default::default(),
+            branch: "main".into(),
+            setup_completed_at: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            archived: false,
+            pinned: false,
+            name: None,
+            worktree_deleted: false,
+        };
+        let (env, prompt) = port
+            .execution_env(&request, &attempt, &workspace)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(env.get(workflow_mcp::DRAFT_ENV).is_none());
+        assert!(env.get(workflow_mcp::TOKEN_ENV).is_none());
+        let launch =
+            FrozenDirectProviderLaunchSpec::new(&request, &attempt, DirectProvider::Codex, env)
+                .with_workflow_prompt(prompt);
+        assert_eq!(launch.prompt, request.input.content);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM workflow_draft_launches")
+                .fetch_one(&port.db.pool)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn draft_injection_skips_children_and_reviews() {
+        let (port, request, attempt) = draft_candidate().await;
+        let mut review = request.clone();
+        review.intent = AgentRunIntent::Review;
+        assert!(!port.can_offer_draft(&review).await.unwrap());
+        for table in ["node_executions", "workflow_split_subtasks"] {
+            sqlx::query(&format!("INSERT INTO {table}(session_id) VALUES (?)"))
+                .bind(request.session_id)
+                .execute(&port.db.pool)
+                .await
+                .unwrap();
+            assert!(!port.can_offer_draft(&request).await.unwrap());
+            assert!(port.issue_draft_token(&request, &attempt).await.is_err());
+            sqlx::query(&format!("DELETE FROM {table}"))
+                .execute(&port.db.pool)
+                .await
+                .unwrap();
+        }
+        sqlx::raw_sql("INSERT INTO tasks VALUES (X'01',X'02',X'03')")
+            .execute(&port.db.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO agent_task_bindings VALUES (X'01',?)")
+            .bind(request.session_id)
+            .execute(&port.db.pool)
+            .await
+            .unwrap();
+        assert!(!port.can_offer_draft(&request).await.unwrap());
+        assert!(port.issue_draft_token(&request, &attempt).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn draft_launch_is_scoped_to_the_original_user_attempt() {
+        let (port, request, attempt) = draft_candidate().await;
+        assert!(port.can_offer_draft(&request).await.unwrap());
+        let mut changed = request.clone();
+        changed.input.message_id = Uuid::new_v4();
+        assert!(port.issue_draft_token(&changed, &attempt).await.is_err());
+        let token = port
+            .issue_draft_token(&request, &attempt)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            port.issue_draft_token(&request, &attempt)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let (hash, message): (String, Uuid) =
+            sqlx::query_as("SELECT token_hash,message_id FROM workflow_draft_launches")
+                .fetch_one(&port.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(hash, workflow_mcp::token_hash(&token));
+        assert_eq!(message, request.input.message_id);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM workflow_drafts")
+                .fetch_one(&port.db.pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(
+            WorkflowMainSessionBinding::find_by_session_id(&port.db.pool, request.session_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]

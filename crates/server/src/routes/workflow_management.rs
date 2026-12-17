@@ -20,6 +20,7 @@ use crate::{
     error::ApiError,
     workflow_runtime::{
         arena::{DeploymentWorkflowArenaCreator, DeploymentWorkflowArenaWinnerApplier},
+        composition::{self, Confirm, DraftView, Edit},
         management::{
             self, AcceptedWorkflowSubmission, PrepareWorkflowMainSessionRequest,
             WorkflowContextView, WorkflowDispatchRequest, WorkflowInstanceView,
@@ -55,6 +56,16 @@ pub struct WorkflowManagementError {
 
 pub fn router() -> Router<DeploymentImpl> {
     Router::new()
+        .nest(
+            "/workflow-management/sessions/{session_id}/draft",
+            Router::new()
+                .route("/", get(read_draft))
+                .route("/open", post(open_draft))
+                .route("/edit", post(edit_draft))
+                .route("/confirm", post(confirm_draft))
+                .route("/cancel", post(cancel_draft))
+                .route("/template", post(save_template)),
+        )
         .route("/workflow-management/prepare-main-session", post(prepare))
         .route(
             "/workflow-management/sessions/{session_id}/context",
@@ -85,6 +96,89 @@ pub fn router() -> Router<DeploymentImpl> {
             post(respond),
         )
         .route("/workflow-management/mcp/{tool}", post(mcp))
+}
+
+type DraftResponse = Result<Json<ApiResponse<DraftView>>, WorkflowManagementApiError>;
+
+async fn read_draft(
+    State(deployment): State<DeploymentImpl>,
+    Path(session): Path<Uuid>,
+) -> Result<Json<ApiResponse<Option<DraftView>>>, WorkflowManagementApiError> {
+    Ok(Json(ApiResponse::success(
+        composition::read(&deployment.db().pool, session).await?,
+    )))
+}
+
+async fn open_draft(
+    State(deployment): State<DeploymentImpl>,
+    Path(session): Path<Uuid>,
+) -> DraftResponse {
+    deployment
+        .agent_run_port()
+        .validate_workflow_mcp_launch()
+        .await
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    Ok(Json(ApiResponse::success(
+        composition::open(&deployment.db().pool, session).await?,
+    )))
+}
+
+async fn edit_draft(
+    State(deployment): State<DeploymentImpl>,
+    Path(session): Path<Uuid>,
+    Json(request): Json<Edit>,
+) -> DraftResponse {
+    Ok(Json(ApiResponse::success(
+        composition::edit(&deployment.db().pool, session, request, None).await?,
+    )))
+}
+
+async fn confirm_draft(
+    State(deployment): State<DeploymentImpl>,
+    Path(session): Path<Uuid>,
+    Json(request): Json<Confirm>,
+) -> DraftResponse {
+    Ok(Json(ApiResponse::success(
+        composition::confirm(&deployment.db().pool, session, request).await?,
+    )))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CancelDraft {
+    confirmation_id: Uuid,
+}
+
+async fn cancel_draft(
+    State(deployment): State<DeploymentImpl>,
+    Path(session): Path<Uuid>,
+    Json(request): Json<CancelDraft>,
+) -> DraftResponse {
+    Ok(Json(ApiResponse::success(
+        composition::cancel(&deployment.db().pool, session, request.confirmation_id).await?,
+    )))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveTemplate {
+    draft_id: Uuid,
+    confirmed_revision: i64,
+    name: String,
+}
+
+async fn save_template(
+    State(deployment): State<DeploymentImpl>,
+    Path(session): Path<Uuid>,
+    Json(request): Json<SaveTemplate>,
+) -> Result<Json<ApiResponse<Value>>, WorkflowManagementApiError> {
+    let revision = Confirm {
+        draft_id: request.draft_id,
+        confirmed_revision: request.confirmed_revision,
+    };
+    let id =
+        composition::save_template(&deployment.db().pool, session, revision, &request.name).await?;
+    Ok(Json(ApiResponse::success(serde_json::json!({"id": id}))))
 }
 
 fn local_caller(instance_id: Uuid) -> WorkflowManagementCaller {
@@ -312,6 +406,9 @@ async fn mcp(
 ) -> Result<Json<ApiResponse<Value>>, WorkflowManagementApiError> {
     let caller = mcp_caller(&headers)?;
     let pool = &deployment.db().pool;
+    if let Some(result) = composition::mcp(pool, &caller, &tool, &params).await? {
+        return Ok(Json(ApiResponse::success(result)));
+    }
     management::verify_management_caller(pool, &caller).await?;
     let parse =
         |value: Value| ApiError::BadRequest(format!("Invalid workflow tool parameters: {value}"));
