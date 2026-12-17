@@ -10,7 +10,7 @@ env:
   NODE_VERSION: 22.22.1
   PNPM_VERSION: 10.13.1
   RUST_TOOLCHAIN: nightly-2025-12-04
-  CARGO_XWIN_VERSION: 0.20.2
+  CARGO_XWIN_VERSION: 0.25.0
   CARGO_INCREMENTAL: "0"
   VITE_VK_SHARED_API_BASE: ""
   VK_SHARED_API_BASE: ""
@@ -79,7 +79,7 @@ jobs:
         with:
           tool: cargo-xwin
           git: https://github.com/rust-cross/cargo-xwin
-          rev: 635a9559d49d719e79e0f60d92eb44447faf3212
+          rev: 586b4489fc2c5f0d1b9779301ff094a31b547b8e # v0.25.0
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
