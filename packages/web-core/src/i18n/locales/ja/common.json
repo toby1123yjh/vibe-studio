@@ -1405,9 +1405,15 @@
       "openCanvasAria": "Open workflow attempt"
     },
     "draft": {
-      "title": "会話でワークフローを作成",
+      "back": "会話に戻る",
+      "canvas": "ワークフローキャンバス",
+      "nodes": "{{count}} ノード",
+      "ready": "確認待ち",
+      "progress": "{{completed}}/{{total}} 完了",
+      "details": "実行の詳細",
+      "pending": "下書き",
+      "unavailable": "状態を取得できません",
       "revision": "第 {{revision}} 版",
-      "empty": "この会話で要件を送り、エージェントにワークフローの作成を依頼してください。最初のノードができるとキャンバスが開きます。",
       "manual": "（手動指定）",
       "prompt": "ノードの要件",
       "materials": "入力資料",

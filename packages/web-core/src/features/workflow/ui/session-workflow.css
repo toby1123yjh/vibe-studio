@@ -4,36 +4,69 @@
   min-height: 0;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .session-workflow-layout > main {
-  grid-area: 2 / 1;
+  grid-area: 1 / 1;
 }
 
-.session-workflow-toolbar {
-  grid-area: 1 / 1 / 2 / -1;
+.session-workflow-status {
+  flex-shrink: 0;
+  max-width: 55%;
+  overflow-wrap: anywhere;
 }
 
-.session-workflow-layout:has(> .session-workflow-panel) {
-  grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr);
+@media (pointer: fine) {
+  @container (width < 880px) {
+    .session-workflow-toolbar {
+      padding-inline-end: 3rem;
+    }
+  }
+}
+
+@container (width < 480px) {
+  .session-workflow-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .session-workflow-toolbar > :first-child {
+    flex: 1;
+  }
+
+  .session-workflow-status {
+    order: 1;
+    max-width: 100%;
+    width: 100%;
+    padding: 0 0.25rem 0.375rem;
+  }
 }
 
 .session-workflow-panel {
-  grid-area: 3 / 1;
+  grid-area: 1 / 1;
   overflow-wrap: anywhere;
-  border-top: 1px solid var(--vk-border-subtle);
+}
+
+.session-workflow-back {
+  display: none;
+}
+
+@container (width < 800px) {
+  .session-workflow-layout:has(> .session-workflow-panel) > main {
+    display: none;
+  }
+  .session-workflow-back {
+    display: block;
+  }
 }
 
 @container (min-width: 800px) {
   .session-workflow-layout:has(> .session-workflow-panel) {
     grid-template-columns: minmax(0, 1fr) minmax(360px, 43%);
-    grid-template-rows: auto minmax(0, 1fr);
   }
 
   .session-workflow-panel {
-    grid-area: 2 / 2;
-    border-top: 0;
+    grid-area: 1 / 2;
     border-left: 1px solid var(--vk-border-subtle);
   }
 }

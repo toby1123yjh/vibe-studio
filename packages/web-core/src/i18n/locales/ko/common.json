@@ -1405,9 +1405,15 @@
       "openCanvasAria": "Open workflow attempt"
     },
     "draft": {
-      "title": "대화로 워크플로 구성",
+      "back": "대화로 돌아가기",
+      "canvas": "워크플로 캔버스",
+      "nodes": "노드 {{count}}개",
+      "ready": "확인 대기 중",
+      "progress": "{{completed}}/{{total}} 완료",
+      "details": "실행 세부 정보",
+      "pending": "초안",
+      "unavailable": "상태를 확인할 수 없음",
       "revision": "버전 {{revision}}",
-      "empty": "이 대화에서 요구 사항을 보내고 에이전트에게 워크플로 구성을 요청하세요. 첫 노드가 준비되면 캔버스가 열립니다.",
       "manual": "(직접 지정)",
       "prompt": "노드 요구 사항",
       "materials": "입력 자료",

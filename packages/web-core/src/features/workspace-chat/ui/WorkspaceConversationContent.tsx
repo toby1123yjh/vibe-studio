@@ -426,29 +426,38 @@ export const WorkspaceConversationContent = forwardRef<
       </div>
     ) : null;
 
+  const [summaryHost, setSummaryHost] = useState<HTMLDivElement | null>(null);
   const Composer =
     presentation === 'embedded'
       ? EmbeddedConversationComposer
       : FullPageConversationComposer;
   const chatBoxContent = readOnly ? null : (
-    <Composer
-      session={session}
-      workspaceId={workspaceWithSession?.id}
-      isNewSessionMode={isNewSessionMode}
-      isSessionsLoading={isSessionsLoading}
-      sessionsError={sessionsError}
-      onRetrySessions={onRetrySessions}
-      sessions={sessions}
-      onSelectSession={onSelectSession}
-      onStartNewSession={onStartNewSession}
-      onScrollToPreviousMessage={handleScrollToPreviousMessage}
-      onScrollToBottom={handleScrollToBottom}
-      onScrollToUserMessage={handleScrollToUserMessage}
-      getActiveTurnPatchKey={handleGetActiveTurnPatchKey}
-      workspace={selectedWorkspace}
-      presentation={presentation}
-      showSessionControls={showSessionControls}
-    />
+    <div
+      className={cn(
+        'flex min-w-0 max-w-full flex-col gap-1',
+        presentation === 'embedded' ? 'w-full' : 'w-chat'
+      )}
+    >
+      <div ref={setSummaryHost} className="empty:hidden" />
+      <Composer
+        session={session}
+        workspaceId={workspaceWithSession?.id}
+        isNewSessionMode={isNewSessionMode}
+        isSessionsLoading={isSessionsLoading}
+        sessionsError={sessionsError}
+        onRetrySessions={onRetrySessions}
+        sessions={sessions}
+        onSelectSession={onSelectSession}
+        onStartNewSession={onStartNewSession}
+        onScrollToPreviousMessage={handleScrollToPreviousMessage}
+        onScrollToBottom={handleScrollToBottom}
+        onScrollToUserMessage={handleScrollToUserMessage}
+        getActiveTurnPatchKey={handleGetActiveTurnPatchKey}
+        workspace={selectedWorkspace}
+        presentation={presentation}
+        showSessionControls={showSessionControls}
+      />
+    </div>
   );
 
   const contextBarContent =
@@ -504,6 +513,7 @@ export const WorkspaceConversationContent = forwardRef<
                     selectedSession.workspace_id === selectedWorkspace.id && (
                       <SessionWorkflow
                         key={entriesProviderKey}
+                        summaryHost={summaryHost}
                         workspaceId={selectedWorkspace.id}
                         sessionId={selectedSession.id}
                       />

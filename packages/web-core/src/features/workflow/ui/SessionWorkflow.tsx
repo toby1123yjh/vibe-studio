@@ -1,20 +1,21 @@
 import { lazy, Suspense, useId, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, ChevronUp, Play, Workflow } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
+  Play,
+  Workflow,
+} from 'lucide-react';
 import { Button } from '@vibe/ui/components/Button';
-import type { SessionCursor } from 'shared/types';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import { useAppShellProjects } from '@/shared/hooks/useAppShellProjects';
-import {
-  findAppShellRecentSession,
-  useAppShellRecentSessions,
-} from '@/shared/hooks/useAppShellRecentSessions';
 import { useWorkflowRun } from '@/shared/hooks/useWorkflowRun';
 import { useHostId } from '@/shared/providers/HostIdProvider';
-import { sessionsApi } from '@/shared/lib/api';
-import { executionDataApi } from '@/shared/lib/executionDataApi';
 import { draftLayout } from '../model/sessionDraft';
+import { buildWorkflowNodeExecutionStatusMap } from '../model/workflowCanvasVisualState';
 import { useSessionDraft } from '../model/useSessionDraft';
 import { workflowNodeStatusKey } from './workflowI18n';
 import './session-workflow.css';
@@ -24,82 +25,45 @@ const SessionDraftCanvas = lazy(() => import('./SessionDraftCanvas'));
 interface Props {
   sessionId: string;
   workspaceId: string;
+  summaryHost: HTMLDivElement | null;
 }
 
-export function SessionWorkflow({ sessionId, workspaceId }: Props) {
+export function SessionWorkflow(props: Props) {
   const shell = useAppShellProjects();
   const hostId = useHostId();
-  const session = findAppShellRecentSession(
-    useAppShellRecentSessions(),
-    sessionId
-  );
-  const local = shell?.deployment === 'local' && !hostId;
-  const membership = useQuery({
-    queryKey: [
-      'session-workflow-project',
-      shell?.scopeKey,
-      workspaceId,
-      sessionId,
-    ],
-    queryFn: async ({ signal }) => {
-      const execution = await sessionsApi.getExecution(sessionId, hostId);
-      if (execution)
-        return execution.parent_execution_id ? null : execution.project_id;
-      let cursor: SessionCursor | null = null;
-      do {
-        const page = await executionDataApi.listRecentSessions({
-          hostId,
-          signal,
-          cursor,
-          limit: 100,
-        });
-        const match = findAppShellRecentSession(page.sessions, sessionId);
-        if (match?.workspace_id === workspaceId) return match.project_id;
-        if (cursor && page.next_cursor?.id === cursor.id) break;
-        cursor = page.next_cursor;
-      } while (cursor);
-      return null;
-    },
-    enabled: local && !session,
-    retry: false,
-  });
-  if (!local || (session && session.workspace_id !== workspaceId)) return null;
-  const projectId = session ? session.project_id : membership.data;
-  if (!projectId) return null;
-  return (
-    <WorkflowPanel
-      sessionId={sessionId}
-      workspaceId={workspaceId}
-      projectId={projectId}
-    />
-  );
+  if (shell?.deployment !== 'local' || hostId) return null;
+  return <WorkflowPanel {...props} />;
 }
 
-function WorkflowPanel({
-  sessionId,
-  workspaceId,
-  projectId,
-}: Props & { projectId: string }) {
+function WorkflowPanel({ sessionId, workspaceId, summaryHost }: Props) {
   const { t } = useTranslation('common');
   const navigation = useAppNavigation();
   const editor = useSessionDraft(sessionId, workspaceId);
   const { expanded, merged, local, readError, context } = editor;
   const draft = merged?.draft;
-  const runId = draft?.runId;
+  const bound =
+    context?.main_session_id === sessionId &&
+    context.workspace_id === workspaceId
+      ? context
+      : null;
+  const runId = bound?.latest_run_id ?? draft?.runId;
   const run = useWorkflowRun(runId, {
-    enabled: expanded,
-    refetchIntervalMs: 2000,
+    refetchIntervalMs: expanded ? 2000 : 5000,
   });
   const panelId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const [name, setName] = useState('');
-  if (context && !draft && !expanded) return null;
+  const hasGraph =
+    !!draft?.nodes.length &&
+    (!runId ||
+      draft.runId === runId ||
+      (!!draft.instanceId && draft.instanceId === bound?.instance_id));
+  const dirty = !!merged?.pending.length;
+  if (!hasGraph && !runId && !dirty) return null;
 
   const locked = !!(runId || draft?.confirmationId);
-  const dirty = !!merged?.pending.length;
   const layout = draft && draftLayout(draft);
   const blocked = !!(local.busy || readError || merged?.conflicts.length);
-  const hasGraph = !!draft?.nodes.length;
   const otherWorkflow =
     context &&
     !locked &&
@@ -112,18 +76,33 @@ function WorkflowPanel({
     !draft.missing.length &&
     !!draft.goal.trim() &&
     draft.nodes.every((node) => node.executor && node.prompt.trim());
-  const title = t('workflow.draft.title');
+  const title = t('workflow.draft.canvas');
+  const goal = (hasGraph && draft.goal.trim()) || bound?.workflow_name || title;
+  const statuses = buildWorkflowNodeExecutionStatusMap(run.data?.nodes);
+  const progress =
+    hasGraph && run.data
+      ? t('workflow.draft.progress', {
+          completed: draft.nodes.filter(
+            (node) => statuses[node.id] === 'succeeded'
+          ).length,
+          total: draft.nodes.length,
+        })
+      : null;
   const revision =
-    draft && t('workflow.draft.revision', { revision: draft.revision });
-  const status = runId
-    ? run.data
-      ? t(`workflow.runStatus.${workflowNodeStatusKey(run.data.status)}`)
-      : t('workflow.draft.accepted')
-    : draft?.confirmationId
-      ? t('workflow.draft.confirmed')
-      : dirty
-        ? t('workflow.editor.unsavedChangesTitle')
-        : null;
+    hasGraph && t('workflow.draft.revision', { revision: draft.revision });
+  const status = run.error
+    ? t('workflow.draft.unavailable')
+    : runId
+      ? run.data
+        ? t(`workflow.runStatus.${workflowNodeStatusKey(run.data.status)}`)
+        : t('workflow.draft.accepted')
+      : draft?.confirmationId
+        ? t('workflow.draft.confirmed')
+        : dirty
+          ? t('workflow.editor.unsavedChangesTitle')
+          : ready
+            ? t('workflow.draft.ready')
+            : t('workflow.draft.pending');
   const confirm = hasGraph && !runId && !otherWorkflow && (
     <Button size="sm" disabled={!ready} onClick={editor.confirm}>
       <Play size={14} aria-hidden />
@@ -132,31 +111,87 @@ function WorkflowPanel({
         : t('workflow.draft.confirm', { revision: draft.revision })}
     </Button>
   );
-  return (
-    <>
-      <div className="session-workflow-toolbar flex min-w-0 flex-wrap items-center gap-2 border-b border-secondary bg-primary px-2 py-1 text-sm">
+  function closeCanvas() {
+    editor.toggle(false);
+    requestAnimationFrame(() =>
+      trigger.current?.focus({ preventScroll: true })
+    );
+  }
+  const summary = (
+    <div className="session-workflow-toolbar flex min-w-0 items-center gap-x-2 rounded-[var(--vk-radius-md)] border border-secondary bg-secondary px-2 text-sm">
+      {hasGraph || dirty ? (
         <Button
           ref={trigger}
-          variant="ghost"
+          variant={expanded ? 'secondary' : 'ghost'}
           size="sm"
+          className="min-w-0 justify-start px-1"
+          title={goal}
           aria-expanded={expanded}
           aria-controls={expanded ? panelId : undefined}
           onClick={() => editor.toggle(!expanded)}
         >
-          <Workflow size={16} aria-hidden />
-          {title}
+          <Workflow size={16} className="shrink-0 text-brand" aria-hidden />
+          <span className="truncate">{goal}</span>
           {expanded ? (
-            <ChevronUp size={14} aria-hidden />
+            <ChevronDown size={14} className="shrink-0" aria-hidden />
           ) : (
-            <ChevronDown size={14} aria-hidden />
+            <ChevronUp size={14} className="shrink-0" aria-hidden />
           )}
         </Button>
-        <span className="min-w-0 text-low" role="status">
-          {[revision, status].filter(Boolean).join(' · ')}
+      ) : (
+        <span
+          className="inline-flex min-w-0 items-center gap-2 font-medium"
+          title={goal}
+        >
+          <Workflow size={16} className="shrink-0" aria-hidden />
+          <span className="truncate">{goal}</span>
         </span>
-        {!expanded && ready && <div className="ml-auto">{confirm}</div>}
-      </div>
-      {expanded && (
+      )}
+      <span
+        className="session-workflow-status min-w-0 text-low tabular-nums"
+        role="status"
+      >
+        {[
+          status,
+          progress,
+          !runId && revision,
+          !runId &&
+            hasGraph &&
+            t('workflow.draft.nodes', { count: draft.nodes.length }),
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+      </span>
+      {(run.error || (readError && !expanded && hasGraph)) && (
+        <Button
+          size="sm"
+          variant="link"
+          onClick={() =>
+            run.error ? void run.refetch() : void editor.refresh()
+          }
+        >
+          {t('buttons.retry')}
+        </Button>
+      )}
+      {runId && bound?.project_id && (
+        <Button
+          className="ml-auto shrink-0 px-1"
+          variant="link"
+          size="sm"
+          onClick={() =>
+            navigation.goToProjectWorkflowRun(bound.project_id, runId)
+          }
+        >
+          {t('workflow.draft.details')}
+          <ArrowUpRight size={14} aria-hidden />
+        </Button>
+      )}
+    </div>
+  );
+  return (
+    <>
+      {summaryHost && createPortal(summary, summaryHost)}
+      {expanded && (hasGraph || dirty) && (
         <aside
           id={panelId}
           aria-label={title}
@@ -171,10 +206,15 @@ function WorkflowPanel({
               return;
             event.preventDefault();
             event.stopPropagation();
-            editor.toggle(false);
-            trigger.current?.focus();
+            closeCanvas();
           }}
         >
+          <div className="session-workflow-back shrink-0 border-b border-secondary bg-primary p-1">
+            <Button variant="ghost" size="sm" onClick={closeCanvas}>
+              <ArrowLeft size={16} aria-hidden />
+              {t('workflow.draft.back')}
+            </Button>
+          </div>
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3">
             {draft?.goal && (
               <h3 className="whitespace-pre-wrap font-medium text-high">
@@ -198,9 +238,6 @@ function WorkflowPanel({
                 </Button>
               </div>
             )}
-            {!hasGraph && !readError && !local.error && (
-              <p role="status">{t('workflow.draft.empty')}</p>
-            )}
             {otherWorkflow && <p role="alert">{t('workflow.draft.bound')}</p>}
             {hasGraph &&
               draft.missing.map((item) => (
@@ -208,28 +245,7 @@ function WorkflowPanel({
                   {item}
                 </p>
               ))}
-            {runId && (
-              <div className="flex flex-wrap items-center gap-2">
-                <span>{t('workflow.draft.accepted')}</span>
-                <Button
-                  variant="link"
-                  size="sm"
-                  onClick={() =>
-                    navigation.goToProjectWorkflowRun(projectId, runId)
-                  }
-                >
-                  {t('workflow.runPage.workflowRun', { id: runId.slice(0, 8) })}
-                </Button>
-                {run.error && (
-                  <Button size="sm" onClick={() => void run.refetch()}>
-                    {t('buttons.retry')}
-                  </Button>
-                )}
-                {run.data?.error_text && (
-                  <p role="alert">{run.data.error_text}</p>
-                )}
-              </div>
-            )}
+            {run.data?.error_text && <p role="alert">{run.data.error_text}</p>}
             {draft && layout && (hasGraph || dirty) && (
               <Suspense fallback={<p>{t('workflow.runPage.canvas')}</p>}>
                 <SessionDraftCanvas

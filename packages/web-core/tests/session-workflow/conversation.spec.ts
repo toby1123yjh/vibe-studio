@@ -1,7 +1,90 @@
 import { expect, test } from '@playwright/test';
 import type { SessionDraft } from '../../src/features/workflow/model/sessionDraft';
+import type { Page } from '@playwright/test';
 
-test('an agent can open the canvas from an ordinary conversation without a click', async ({
+async function expectSummaryAboveInput(page: Page) {
+  const summary = page.locator(
+    '[data-chatbox-container] .session-workflow-toolbar'
+  );
+  await expect(summary).toBeVisible();
+  const bar = (await summary.boundingBox())!;
+  const input = (await page
+    .getByRole('textbox', { name: 'Chat' })
+    .boundingBox())!;
+  expect(bar.x).toBeCloseTo(input.x);
+  expect(bar.width).toBeCloseTo(input.width);
+  const gap = input.y - bar.y - bar.height;
+  expect(gap).toBeGreaterThanOrEqual(0);
+  expect(gap).toBeLessThanOrEqual(8);
+  expect(
+    await summary.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth
+    )
+  ).toBe(true);
+}
+
+test('an empty draft stays invisible and a bound run refreshes without opening a canvas', async ({
+  page,
+}) => {
+  let runReads = 0;
+  const posts: string[] = [];
+  await page.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'POST') posts.push(path);
+    const respond = (data: unknown) =>
+      route.fulfill({ json: { success: true, data } });
+    if (path.endsWith('/S1/draft'))
+      return respond({
+        draftId: 'empty',
+        revision: 0,
+        nodes: [],
+        edges: [],
+        goal: '',
+        executors: [],
+        missing: [],
+      });
+    if (path.endsWith('/S2/context'))
+      return respond({
+        main_session_id: 'S2',
+        workspace_id: 'workspace',
+        project_id: 'project',
+        latest_run_id: 'R2',
+        workflow_name: 'Orders',
+      });
+    if (path.endsWith('/workflow-runs/R2'))
+      return route.fulfill({
+        json: {
+          id: 'R2',
+          status: ++runReads === 1 ? 'running' : 'succeeded',
+          nodes: [],
+        },
+      });
+    return respond(null);
+  });
+  const emptyRead = page.waitForResponse((response) =>
+    response.url().endsWith('/S1/draft')
+  );
+  await page.goto('/');
+  await emptyRead;
+  const summary = page.locator('.session-workflow-toolbar');
+  await expect(summary).toHaveCount(0);
+  await page.getByRole('button', { name: 'S1' }).click();
+  await expect(summary).toContainText('Orders');
+  await expect(summary).toContainText('Running');
+  await expectSummaryAboveInput(page);
+  await expect(
+    summary.getByRole('button', { name: 'Run details' })
+  ).toBeVisible();
+  await expect(summary).toContainText(/Succeeded|Completed/, {
+    timeout: 12000,
+  });
+  await expect(page.getByRole('complementary')).toBeHidden();
+  await page.getByRole('button', { name: 'S2' }).click();
+  await expect(summary).toHaveCount(0);
+  expect(posts).toEqual([]);
+});
+
+test('an agent draft appears as a summary without taking over the conversation', async ({
   page,
 }) => {
   let reads = 0;
@@ -59,6 +142,11 @@ test('an agent can open the canvas from an ordinary conversation without a click
   });
   await page.goto('/');
   const panel = page.getByRole('complementary');
+  const summary = page.getByRole('button', { name: 'Refunds' });
+  await expect(summary).toBeVisible({ timeout: 25000 });
+  await expectSummaryAboveInput(page);
+  await expect(panel).toBeHidden();
+  await summary.click();
   await expect(panel.getByRole('button', { name: /Refund API/ })).toBeVisible({
     timeout: 25000,
   });
@@ -90,7 +178,7 @@ test('edit and confirm in the same conversation across polling, conflicts and re
   const confirmations = [];
   let template;
   let canceled;
-  let opened;
+  let recentReads = 0;
   let refreshed = false;
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -114,22 +202,8 @@ test('edit and confirm in the same conversation across polling, conflicts and re
       });
     }
     if (path === '/api/sessions/recent') {
-      const cursor = new URL(route.request().url()).searchParams.get(
-        'cursor_id'
-      );
-      return respond(
-        cursor === 'older'
-          ? {
-              sessions: [
-                { id: 'S1', workspace_id: 'workspace', project_id: 'project' },
-              ],
-              next_cursor: null,
-            }
-          : {
-              sessions: [],
-              next_cursor: { id: 'older', updated_at: '2026-12-16T00:00:00Z' },
-            }
-      );
+      recentReads++;
+      return route.abort();
     }
     if (path.endsWith('/execution'))
       return respond({ project_id: 'project', parent_execution_id: null });
@@ -149,10 +223,6 @@ test('edit and confirm in the same conversation across polling, conflicts and re
     if (path.includes('/S2/')) return respond(null);
     switch (path.replace('/api/workflow-management/sessions/S1/draft', '')) {
       case '':
-        return respond(draft);
-      case '/open':
-        opened = body;
-        draft = empty;
         return respond(draft);
       case '/edit':
         edits.push(body);
@@ -193,15 +263,11 @@ test('edit and confirm in the same conversation across polling, conflicts and re
         return route.abort();
     }
   });
+  draft = empty;
   await page.goto('/');
-  const toggle = page.getByRole('button', { name: 'Plan workflow' });
+  const toggle = page.getByRole('button', { name: 'Refunds', exact: true });
   const panel = page.getByRole('complementary');
-  await expect(toggle).toBeVisible({ timeout: 25000 });
-  await page.getByLabel('Chat').fill('Refunds');
-  await toggle.click();
-  await expect(panel).toContainText('Send your request');
-  await expect.poll(() => opened).toEqual({});
-  await toggle.click();
+  await page.getByRole('textbox').fill('Refunds');
   draft = {
     ...empty,
     goal: 'Refunds',
@@ -221,11 +287,18 @@ test('edit and confirm in the same conversation across polling, conflicts and re
       { source: 'B', target: 'End' },
     ],
   };
+  await expect(toggle).toBeVisible({ timeout: 25000 });
+  expect(recentReads).toBe(0);
+  await expect(panel).toBeHidden();
+  await toggle.click();
   await expect(panel).toBeVisible();
+  await expectSummaryAboveInput(page);
   await expect(panel.locator('.react-flow__edge')).toHaveCount(3, {
     timeout: 15000,
   });
-  await expect(page.getByLabel('Chat')).toHaveValue('Refunds');
+  await expect(page.getByRole('textbox', { name: 'Chat' })).toHaveValue(
+    'Refunds'
+  );
   expect((await panel.boundingBox())!.x).toBeGreaterThan(400);
   await panel.getByRole('button', { name: /Page B/ }).click();
   const prompt = panel.getByLabel('Node requirements');
@@ -243,7 +316,7 @@ test('edit and confirm in the same conversation across polling, conflicts and re
   await expect(page.getByRole('status')).toContainText('Revision 2');
   await expect(panel).toBeHidden();
   await page.getByRole('button', { name: 'S1' }).click();
-  await expect(page.getByRole('status')).toBeEmpty();
+  await expect(toggle).toBeHidden();
   await page.getByRole('button', { name: 'S2' }).click();
   await toggle.click();
   await expect(panel).toContainText('Partial refund');
@@ -269,7 +342,15 @@ test('edit and confirm in the same conversation across polling, conflicts and re
   expect(edits[1].baseRevision).toBe(3);
   expect(edits[1].requestId).not.toBe(edits[0].requestId);
   await page.setViewportSize({ width: 320, height: 720 });
-  expect((await panel.boundingBox())!.y).toBeGreaterThan(300);
+  await expect(page.getByRole('main')).toBeHidden();
+  await page.getByRole('button', { name: 'Back to chat' }).click();
+  await expectSummaryAboveInput(page);
+  await expect(toggle).toBeFocused();
+  await expect(page.getByRole('textbox', { name: 'Chat' })).toHaveValue(
+    'Refunds'
+  );
+  await toggle.click();
+  await expect(prompt).toHaveValue('Updated');
   expect(
     await panel.evaluate(
       (element) => element.scrollWidth <= element.clientWidth
@@ -293,6 +374,10 @@ test('edit and confirm in the same conversation across polling, conflicts and re
     'Pending'
   );
   await expect(prompt).toBeDisabled();
+  await page.getByRole('button', { name: 'Back to chat' }).click();
+  await expect(page.getByRole('status')).toContainText('Running');
+  await expect(page.getByRole('status')).toContainText('0/2 completed');
+  await expectSummaryAboveInput(page);
   expect(confirmations).toEqual([revision, revision, revision]);
   expect(refreshed).toBe(true);
   expect(errors).toEqual([]);

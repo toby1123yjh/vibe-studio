@@ -1,5 +1,13 @@
+import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Background, Controls, MarkerType, ReactFlow } from '@xyflow/react';
+import {
+  Background,
+  Controls,
+  MarkerType,
+  ReactFlow,
+  useReactFlow,
+  useStore,
+} from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import isEqual from 'lodash/isEqual.js';
 import type { ExecutorConfig, WorkflowRunResponse } from 'shared/types';
@@ -11,6 +19,17 @@ import type { useSessionDraft } from '../model/useSessionDraft';
 import { workflowNodeStatusKey } from './workflowI18n';
 
 type Editor = ReturnType<typeof useSessionDraft>;
+
+const fitOptions = { padding: 0.12, maxZoom: 1 };
+
+function FitDraftOnResize() {
+  const width = useStore((state) => state.width);
+  const { fitView } = useReactFlow();
+  useEffect(() => {
+    if (width) void fitView(fitOptions);
+  }, [width, fitView]);
+  return null;
+}
 const field =
   'block mt-1 w-full min-w-0 rounded border border-secondary bg-primary p-2 text-normal';
 
@@ -197,7 +216,7 @@ export default function SessionDraftCanvas({
               elementsSelectable={false}
               deleteKeyCode={null}
               fitView
-              fitViewOptions={{ padding: 0.12, maxZoom: 1 }}
+              fitViewOptions={fitOptions}
               minZoom={0.2}
               zoomOnScroll={false}
               preventScrolling={false}
@@ -210,6 +229,7 @@ export default function SessionDraftCanvas({
                   stage({ op: 'connect', source, target });
               }}
             >
+              <FitDraftOnResize />
               <Background />
               <Controls showInteractive={false} orientation="horizontal" />
             </ReactFlow>

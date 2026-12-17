@@ -775,9 +775,15 @@
       "openCanvasAria": "Open workflow attempt"
     },
     "draft": {
-      "title": "Plan workflow",
+      "back": "Back to chat",
+      "canvas": "Workflow canvas",
+      "nodes": "Nodes: {{count}}",
+      "ready": "Awaiting confirmation",
+      "progress": "{{completed}}/{{total}} completed",
+      "details": "Run details",
+      "pending": "Draft",
+      "unavailable": "Status unavailable",
       "revision": "Revision {{revision}}",
-      "empty": "Send your request in this conversation and ask the agent to plan a workflow. The canvas opens when the first nodes are ready.",
       "manual": "(manual)",
       "prompt": "Node requirements",
       "materials": "Inputs",

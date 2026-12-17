@@ -561,9 +561,15 @@
       "openCanvasAria": "開啟工作流執行"
     },
     "draft": {
-      "title": "對話編排",
+      "back": "返回對話",
+      "canvas": "工作流程畫布",
+      "nodes": "{{count}} 個節點",
+      "ready": "待確認",
+      "progress": "已完成 {{completed}}/{{total}}",
+      "details": "執行詳情",
+      "pending": "草稿",
+      "unavailable": "狀態暫時無法取得",
       "revision": "第 {{revision}} 版",
-      "empty": "在原對話中傳送需求，請智慧體編排工作流。產生後畫布會自動展開。",
       "manual": "（手動指定）",
       "prompt": "節點要求",
       "materials": "輸入資料",

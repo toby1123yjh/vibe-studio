@@ -11,15 +11,31 @@ import { AgentRunSessionProvider } from '@/features/agent-runtime/model/AgentRun
 
 function Conversation() {
   const [id, setId] = useState('S1');
+  const [summaryHost, setSummaryHost] = useState<HTMLDivElement | null>(null);
   return (
     <div className="@container flex h-screen flex-col">
       <div className="session-workflow-layout">
         <AgentRunSessionProvider sessionId={id}>
-          <SessionWorkflow key={id} workspaceId="workspace" sessionId={id} />
+          <SessionWorkflow
+            key={id}
+            workspaceId="workspace"
+            sessionId={id}
+            summaryHost={summaryHost}
+          />
         </AgentRunSessionProvider>
-        <main>
-          <button onClick={() => setId(id === 'S1' ? 'S2' : 'S1')}>{id}</button>
-          <input aria-label="Chat" />
+        <main className="flex min-w-0 flex-col">
+          <div className="flex-1">
+            <button onClick={() => setId(id === 'S1' ? 'S2' : 'S1')}>
+              {id}
+            </button>
+          </div>
+          <div
+            className="@container flex flex-col gap-1"
+            data-chatbox-container
+          >
+            <div className="empty:hidden" ref={setSummaryHost} />
+            <input aria-label="Chat" />
+          </div>
         </main>
       </div>
     </div>

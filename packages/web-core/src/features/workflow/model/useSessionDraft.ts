@@ -23,7 +23,6 @@ import {
 interface LocalDraft {
   edits: DraftEdit[];
   expanded?: boolean;
-  seenGraph?: string;
   selectedId?: string;
   busy?: boolean;
   error?: string;
@@ -72,13 +71,10 @@ export function useSessionDraft(sessionId: string, workspaceId: string) {
     () => (latest ? mergeDraft(latest, local.edits) : null),
     [latest, local.edits]
   );
-  const graphId = latest?.nodes.length ? latest.draftId : undefined;
-  const firstGraph = !!graphId && graphId !== local.seenGraph;
   useEffect(() => {
-    if (firstGraph) update({ seenGraph: graphId, expanded: true });
     if (merged && merged.pending.length < local.edits.length)
       update({ edits: merged.pending });
-  }, [firstGraph, graphId, merged, local.edits.length, update]);
+  }, [merged, local.edits.length, update]);
 
   const runId = latest?.runId;
   useEffect(() => {
@@ -140,14 +136,13 @@ export function useSessionDraft(sessionId: string, workspaceId: string) {
     local,
     latest,
     merged,
-    expanded: firstGraph || !!local.expanded,
+    expanded: !!local.expanded,
     retryConfirm,
     context: context.data,
     readError: query.error,
     refresh: query.refetch,
     toggle(expanded: boolean) {
       update({ expanded });
-      if (expanded && !latest && !query.error) void execute(api.open);
     },
     select: (selectedId: string) => update({ selectedId }),
     stage(operation: DraftOperation, resolveConflict = false) {

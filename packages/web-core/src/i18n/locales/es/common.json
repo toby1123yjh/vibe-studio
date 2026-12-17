@@ -1405,9 +1405,15 @@
       "openCanvasAria": "Open workflow attempt"
     },
     "draft": {
-      "title": "Planificar flujo",
+      "back": "Volver al chat",
+      "canvas": "Lienzo del flujo",
+      "nodes": "Nodos: {{count}}",
+      "ready": "Pendiente de confirmación",
+      "progress": "{{completed}}/{{total}} completados",
+      "details": "Detalles de la ejecución",
+      "pending": "Borrador",
+      "unavailable": "Estado no disponible",
       "revision": "Versión {{revision}}",
-      "empty": "Envía tu solicitud en esta conversación y pide al agente que planifique un flujo. El lienzo se abrirá cuando estén listos los primeros nodos.",
       "manual": "(manual)",
       "prompt": "Requisitos del nodo",
       "materials": "Entradas",

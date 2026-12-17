@@ -1405,9 +1405,15 @@
       "openCanvasAria": "Open workflow attempt"
     },
     "draft": {
-      "title": "Planifier le workflow",
+      "back": "Retour à la discussion",
+      "canvas": "Canevas du workflow",
+      "nodes": "Nœuds : {{count}}",
+      "ready": "En attente de confirmation",
+      "progress": "{{completed}}/{{total}} terminés",
+      "details": "Détails d’exécution",
+      "pending": "Brouillon",
+      "unavailable": "État indisponible",
       "revision": "Version {{revision}}",
-      "empty": "Envoyez votre demande dans cette conversation et demandez à l’agent de planifier un workflow. Le canevas s’ouvre dès que les premiers nœuds sont prêts.",
       "manual": "(manuel)",
       "prompt": "Consignes du nœud",
       "materials": "Entrées",

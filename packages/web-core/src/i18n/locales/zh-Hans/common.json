@@ -750,9 +750,15 @@
       "openCanvasAria": "打开工作流执行"
     },
     "draft": {
-      "title": "对话编排",
+      "back": "返回对话",
+      "canvas": "工作流画布",
+      "nodes": "{{count}} 个节点",
+      "ready": "待确认",
+      "progress": "已完成 {{completed}}/{{total}}",
+      "details": "运行详情",
+      "pending": "草稿",
+      "unavailable": "状态暂不可用",
       "revision": "第 {{revision}} 版",
-      "empty": "在原对话中发送需求，请智能体编排工作流。生成后画布会自动展开。",
       "manual": "（手动指定）",
       "prompt": "节点要求",
       "materials": "输入材料",
