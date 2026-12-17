@@ -857,7 +857,7 @@ jobs:
         with:
           tool: cargo-xwin
           git: https://github.com/rust-cross/cargo-xwin
-          rev: 635a9559d49d719e79e0f60d92eb44447faf3212 # v0.20.2
+          rev: 586b4489fc2c5f0d1b9779301ff094a31b547b8e # v0.25.0
 
       - name: Cache xwin downloads
         if: runner.os == 'Linux' && contains(matrix.target, 'windows')
