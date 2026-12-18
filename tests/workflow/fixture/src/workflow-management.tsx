@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import '../../../../packages/ui/src/styles/tokens.css';
 import { useLocation } from '@tanstack/react-router';
 import { useTranslation } from 'react-i18next';
 import { HotkeysProvider } from 'react-hotkeys-hook';

@@ -774,6 +774,20 @@
       "openCanvas": "Open workflow",
       "openCanvasAria": "Open workflow attempt"
     },
+    "library": {
+      "save": "Save as workflow",
+      "callable": "Allow use in this project's chats",
+      "description": "When to use",
+      "more": "Workflow actions",
+      "history": "Run history",
+      "archive": "Archive and end management",
+      "stop": "Stop run",
+      "add": "Add parameter",
+      "parameter": "Parameter name",
+      "original": "Original text",
+      "remove": "Remove parameter",
+      "proposed": "Pending save"
+    },
     "draft": {
       "back": "Back to chat",
       "canvas": "Workflow canvas",

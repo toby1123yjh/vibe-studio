@@ -18,6 +18,8 @@ use super::{
 };
 use crate::{error::ApiError, routes::integrations::request_hash};
 
+pub mod library;
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Edit {
@@ -48,6 +50,9 @@ pub struct DraftView {
     pub confirmation_id: Option<Uuid>,
     pub run_id: Option<Uuid>,
     pub instance_id: Option<Uuid>,
+    pub proposal: Option<Value>,
+    pub source_workflow_id: Option<Uuid>,
+    pub source_revision: Option<i64>,
 }
 
 #[derive(FromRow)]
@@ -64,6 +69,9 @@ struct Record {
     instance_id: Option<Uuid>,
     main_agent_config_json: Option<Json<ExecutorConfig>>,
     source_message_id: Option<Uuid>,
+    proposal_json: Option<Json<Value>>,
+    source_workflow_id: Option<Uuid>,
+    source_revision: Option<i64>,
 }
 
 fn executors() -> Vec<ExecutorConfig> {
@@ -123,6 +131,9 @@ impl Record {
             confirmation_id: self.confirmation_id,
             run_id: self.run_id,
             instance_id: self.instance_id,
+            proposal: self.proposal_json.map(|data| data.0),
+            source_workflow_id: self.source_workflow_id,
+            source_revision: self.source_revision,
         }
     }
 }
@@ -132,7 +143,7 @@ async fn find(conn: &mut SqliteConnection, session: Uuid) -> Result<Option<Recor
         "SELECT d.* FROM workflow_drafts d
          JOIN sessions s ON s.id=d.session_id AND s.workspace_id=d.workspace_id
          JOIN session_project_memberships m ON m.session_id=s.id AND m.project_id=d.project_id
-         WHERE d.session_id=?",
+         WHERE d.session_id=? AND d.archived_at IS NULL",
     )
     .bind(session)
     .fetch_optional(conn)
@@ -151,11 +162,12 @@ pub async fn read(pool: &SqlitePool, session: Uuid) -> Result<Option<DraftView>,
 }
 
 pub(crate) async fn ensure_reusable(pool: &SqlitePool, workflow_id: Uuid) -> Result<(), ApiError> {
-    let private: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_drafts WHERE confirmation_id=?)")
-            .bind(workflow_id)
-            .fetch_one(pool)
-            .await?;
+    let private: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM workflows WHERE id=? AND conversation_private=1)",
+    )
+    .bind(workflow_id)
+    .fetch_one(pool)
+    .await?;
     if private {
         return Err(ApiError::Conflict(
             "Save this conversation's workflow as a template before using it in another session"
@@ -188,7 +200,7 @@ async fn open_in(conn: &mut SqliteConnection, session: Uuid) -> Result<Record, A
         "INSERT INTO workflow_drafts(id,session_id,project_id,workspace_id,draft_json)
          SELECT ?,s.id,m.project_id,s.workspace_id,? FROM sessions s
          JOIN session_project_memberships m ON m.session_id=s.id
-         WHERE s.id=? ON CONFLICT(session_id) DO NOTHING",
+         WHERE s.id=? ON CONFLICT(session_id) WHERE archived_at IS NULL DO NOTHING",
     )
     .bind(Uuid::new_v4())
     .bind(Json(Draft::default()))
@@ -322,13 +334,14 @@ pub async fn edit(
             .ok_or(ApiError::Unauthorized)?,
         );
     }
-    sqlx::query("UPDATE workflow_drafts SET draft_json=?,revision=?,source_message_id=COALESCE(?,source_message_id),material_hashes=?,main_agent_config_json=?,updated_at=datetime('now','subsec') WHERE id=?")
+    sqlx::query("UPDATE workflow_drafts SET draft_json=?,revision=?,proposal_json=NULL,source_message_id=COALESCE(?,source_message_id),material_hashes=?,main_agent_config_json=?,updated_at=datetime('now','subsec') WHERE id=?")
         .bind(Json(&next)).bind(revision).bind(message).bind(Json(hashes)).bind(&record.main_agent_config_json).bind(record.id)
         .execute(&mut *tx).await?;
     sqlx::query("INSERT INTO workflow_draft_edits(draft_id,request_id,request_hash,revision,human,source_message_id,draft_json) VALUES(?,?,?,?,?,?,?)")
         .bind(record.id).bind(&request.request_id).bind(hash).bind(revision).bind(human).bind(message).bind(Json(&next)).execute(&mut *tx).await?;
     tx.commit().await?;
     record.revision = revision;
+    record.proposal_json = None;
     record.draft_json = Json(next);
     Ok(record.view())
 }
@@ -354,18 +367,17 @@ pub async fn save_template(
     request: Confirm,
     name: &str,
 ) -> Result<Uuid, ApiError> {
-    if name.trim().is_empty() {
-        return Err(ApiError::BadRequest("A template name is required".into()));
-    }
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let record = require(&mut tx, session).await?;
-    record.check(request.draft_id, request.confirmed_revision)?;
-    let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO workflows(id,source,project_id,name,graph_json,main_agent_config_json) VALUES(?,'project',?,?,?,?)")
-        .bind(id).bind(record.project_id).bind(name.trim()).bind(graph_json(&record)?)
-        .bind(&record.main_agent_config_json).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(id)
+    library::publish(
+        pool,
+        session,
+        request,
+        library::Proposal {
+            name: name.to_owned(),
+            ..Default::default()
+        },
+        false,
+    )
+    .await
 }
 
 pub async fn bind(pool: &SqlitePool, session: Uuid, request: &Confirm) -> Result<Uuid, ApiError> {
@@ -396,6 +408,7 @@ pub async fn bind(pool: &SqlitePool, session: Uuid, request: &Confirm) -> Result
         .validate_provider_options()
         .map_err(ApiError::BadRequest)?;
     let graph = graph_json(&record)?;
+    library::check_origin(&mut tx, &record).await?;
     check_files(&mut tx, &record).await?;
     let id = Uuid::new_v4();
     let name: String = record.draft_json.goal.chars().take(100).collect();
@@ -403,7 +416,7 @@ pub async fn bind(pool: &SqlitePool, session: Uuid, request: &Confirm) -> Result
         "Manage the confirmed workflow in this conversation. Confirmed goal: {}",
         record.draft_json.goal
     );
-    sqlx::query("INSERT INTO workflows(id,source,project_id,name,graph_json,main_agent_config_json,main_agent_prompt) VALUES(?,'project',?,?,?,?,?)")
+    sqlx::query("INSERT INTO workflows(id,source,project_id,name,graph_json,main_agent_config_json,main_agent_prompt,conversation_private) VALUES(?,'project',?,?,?,?,?,1)")
         .bind(id).bind(record.project_id).bind(name).bind(graph).bind(config).bind(&prompt).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO workflow_main_session_bindings(session_id,workflow_id,main_agent_config_json,main_agent_prompt,source_message_id) VALUES(?,?,?,?,?)")
         .bind(session).bind(id).bind(config).bind(prompt).bind(record.source_message_id)
@@ -539,6 +552,7 @@ pub(super) async fn accept_in(
         ));
     }
     check_files(conn, &record).await?;
+    library::check_origin(conn, &record).await?;
     sqlx::query("UPDATE workflow_drafts SET run_id=?,instance_id=? WHERE id=?")
         .bind(run)
         .bind(instance)
@@ -558,6 +572,14 @@ pub async fn mcp(
         return Ok(None);
     };
     let parse = |error: serde_json::Error| ApiError::BadRequest(error.to_string());
+    if matches!(
+        tool,
+        "listWorkflows" | "getWorkflow" | "saveWorkflow" | "prepareWorkflow"
+    ) {
+        return library::mcp(pool, caller, *session_id, tool, params)
+            .await
+            .map(Some);
+    }
     if tool == "composeWorkflow" {
         let request = serde_json::from_value(params.clone()).map_err(parse)?;
         return Ok(Some(json!(
@@ -575,16 +597,33 @@ pub async fn mcp(
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Get {
             draft_id: Option<Uuid>,
+            new_after_run_id: Option<Uuid>,
         }
         let get: Get = serde_json::from_value(params.clone()).map_err(parse)?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         draft_message(&mut tx, caller).await?;
-        let record = open_in(&mut tx, *session_id).await?;
+        if let Some(run) = get.new_after_run_id {
+            library::archive_run(&mut tx, *session_id, run).await?;
+        }
+        let record = match find(&mut tx, *session_id).await? {
+            Some(record) => record,
+            None => open_in(&mut tx, *session_id).await?,
+        };
         if get.draft_id.is_some_and(|id| id != record.id) {
             return Err(ApiError::Unauthorized);
         }
+        let mut result = json!(record.view());
+        if let Some(run) = sqlx::query_scalar::<_, Uuid>(
+            "SELECT run_id FROM finished_session_workflows WHERE session_id=?",
+        )
+        .bind(session_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            result["finishedRunId"] = json!(run);
+        }
         tx.commit().await?;
-        return Ok(Some(json!(record.view())));
+        return Ok(Some(result));
     }
     let mut conn = pool.acquire().await?;
     match draft_message(&mut conn, caller).await {

@@ -1121,6 +1121,10 @@ pub async fn submit_workflow(
         ));
     }
     if let Some(instance_id) = scope.instance_id {
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM workflow_drafts WHERE instance_id=? AND archived_at IS NOT NULL)")
+            .bind(instance_id).fetch_one(&mut *tx).await? {
+            return Err(ApiError::Conflict("Archived conversation runs are read-only".into()));
+        }
         if let Some(row)=sqlx::query("SELECT run_id,request_hash FROM workflow_run_submissions WHERE caller_namespace=? AND instance_id=? AND request_id=?")
             .bind(&scope.namespace).bind(instance_id).bind(&submission.request_id).fetch_optional(&mut *tx).await? {
             if row.try_get::<String,_>("request_hash")?!=hash {return Err(ApiError::Conflict("IDEMPOTENCY_CONFLICT: request_id has different parameters".into()));}
@@ -2126,7 +2130,10 @@ pub async fn list_callable_workflows(
     let mut conn = pool.acquire().await?;
     let scope = resolve_scope_in(&mut conn, caller).await?;
     drop(conn);
-    let templates = workflows::list_project_workflows(pool, scope.project_id).await?;
+    let mut templates = workflows::list_project_workflows(pool, scope.project_id).await?;
+    let permitted:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM workflows WHERE project_id=? AND source='project' AND session_callable=1 AND conversation_private=0")
+        .bind(scope.project_id).fetch_all(pool).await?;
+    templates.retain(|template| permitted.contains(&template.id));
     let offset = usize::try_from(cursor.max(0)).unwrap_or(usize::MAX);
     let limit = limit.clamp(1, 100) as usize;
     let total = templates.len();

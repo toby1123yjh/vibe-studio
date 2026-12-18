@@ -560,6 +560,20 @@
       "openCanvas": "開啟工作流",
       "openCanvasAria": "開啟工作流執行"
     },
+    "library": {
+      "save": "儲存為工作流",
+      "callable": "允許同專案會話呼叫",
+      "description": "適用情境",
+      "more": "工作流操作",
+      "history": "執行歷史",
+      "archive": "封存並結束管理",
+      "stop": "停止執行",
+      "add": "新增參數",
+      "parameter": "參數名稱",
+      "original": "要取代的原文",
+      "remove": "移除參數",
+      "proposed": "待儲存"
+    },
     "draft": {
       "back": "返回對話",
       "canvas": "工作流程畫布",

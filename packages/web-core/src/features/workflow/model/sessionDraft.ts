@@ -16,6 +16,12 @@ export interface DraftEdge {
   target: string;
 }
 
+export interface WorkflowProposal {
+  name: string;
+  description: string;
+  parameters: Record<string, string>;
+}
+
 export interface SessionDraft {
   draftId: string;
   revision: number;
@@ -27,6 +33,9 @@ export interface SessionDraft {
   confirmationId: string | null;
   runId: string | null;
   instanceId: string | null;
+  sourceWorkflowId?: string | null;
+  sourceRevision?: number | null;
+  proposal?: WorkflowProposal | null;
 }
 
 export type DraftOperation =

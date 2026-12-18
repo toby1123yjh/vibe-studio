@@ -6,13 +6,29 @@ import {
   ArrowUpRight,
   ChevronDown,
   ChevronUp,
+  MoreHorizontal,
+  Archive,
+  Save,
+  Square,
+  Trash2,
   Play,
   Workflow,
 } from 'lucide-react';
 import { Button } from '@vibe/ui/components/Button';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import { useAppShellProjects } from '@/shared/hooks/useAppShellProjects';
-import { useWorkflowRun } from '@/shared/hooks/useWorkflowRun';
+import {
+  useWorkflowRun,
+  useWorkflowRunMutations,
+} from '@/shared/hooks/useWorkflowRun';
+import { getWorkflowRunActionGate } from '../model/workflowRuntimeView';
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@vibe/ui/components/Popover';
+import { RunHistory, SaveWorkflowDialog } from './WorkflowLibrary';
+import type { HistoryItem, SavedWorkflow } from '@/shared/lib/sessionDraftApi';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 import { draftLayout } from '../model/sessionDraft';
 import { buildWorkflowNodeExecutionStatusMap } from '../model/workflowCanvasVisualState';
@@ -52,14 +68,54 @@ function WorkflowPanel({ sessionId, workspaceId, summaryHost }: Props) {
   });
   const panelId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
-  const [name, setName] = useState('');
+  const [saving, setSaving] = useState<SavedWorkflow | null>(null);
+  const [menu, setMenu] = useState(false);
+  const [stopError, setStopError] = useState('');
+  const [discarding, setDiscarding] = useState(false);
+  const { cancelRun, isCanceling } = useWorkflowRunMutations();
+  const showHistory = editor.history.length > 0;
+  const dialog = saving && (
+    <SaveWorkflowDialog
+      initial={saving}
+      onClose={() => setSaving(null)}
+      onSave={editor.saveTemplate}
+    />
+  );
+  function saveHistory(item: HistoryItem) {
+    if (item.draftId && item.revision !== null) {
+      setMenu(false);
+      setSaving({
+        draftId: item.draftId,
+        confirmedRevision: item.revision,
+        name: item.name,
+        description: '',
+        parameters: {},
+        callable: false,
+      });
+    }
+  }
   const hasGraph =
     !!draft?.nodes.length &&
     (!runId ||
       draft.runId === runId ||
       (!!draft.instanceId && draft.instanceId === bound?.instance_id));
   const dirty = !!merged?.pending.length;
-  if (!hasGraph && !runId && !dirty) return null;
+  const history = showHistory && (
+    <RunHistory items={editor.history} onSave={saveHistory} />
+  );
+  if (!hasGraph && !runId && !dirty) {
+    return (
+      <>
+        {dialog}
+        {summaryHost &&
+          history &&
+          createPortal(
+            <div className="max-h-48 overflow-auto px-2">{history}</div>,
+            summaryHost
+          )}
+      </>
+    );
+  }
 
   const locked = !!(runId || draft?.confirmationId);
   const layout = draft && draftLayout(draft);
@@ -77,6 +133,34 @@ function WorkflowPanel({ sessionId, workspaceId, summaryHost }: Props) {
     !!draft.goal.trim() &&
     draft.nodes.every((node) => node.executor && node.prompt.trim());
   const title = t('workflow.draft.canvas');
+  const saveButton = hasGraph && (
+    <Button
+      variant="ghost"
+      size="sm"
+      disabled={!ready}
+      onClick={() => {
+        setMenu(false);
+        setSaving({
+          draftId: draft.draftId,
+          confirmedRevision: draft.revision,
+          name: draft.goal.slice(0, 100),
+          description: '',
+          parameters: {},
+          callable: false,
+          ...draft.proposal,
+        });
+      }}
+    >
+      <Save size={15} aria-hidden />
+      {t('workflow.library.save')}
+    </Button>
+  );
+  const canStop = run.data && getWorkflowRunActionGate(run.data).canCancel;
+  const canArchive =
+    hasGraph &&
+    run.data &&
+    !canStop &&
+    ['succeeded', 'failed', 'canceled'].includes(run.data.status);
   const goal = (hasGraph && draft.goal.trim()) || bound?.workflow_name || title;
   const statuses = buildWorkflowNodeExecutionStatusMap(run.data?.nodes);
   const progress =
@@ -153,6 +237,7 @@ function WorkflowPanel({ sessionId, workspaceId, summaryHost }: Props) {
       >
         {[
           status,
+          draft?.proposal && t('workflow.library.proposed'),
           progress,
           !runId && revision,
           !runId &&
@@ -186,10 +271,106 @@ function WorkflowPanel({ sessionId, workspaceId, summaryHost }: Props) {
           <ArrowUpRight size={14} aria-hidden />
         </Button>
       )}
+      {(hasGraph || showHistory || canStop) && (
+        <Popover
+          open={menu}
+          onOpenChange={(open) => {
+            setMenu(open);
+            setDiscarding(false);
+          }}
+        >
+          <PopoverTrigger asChild>
+            <Button
+              size="icon"
+              variant="icon"
+              className={runId && bound?.project_id ? '' : 'ml-auto'}
+              aria-label={t('workflow.library.more')}
+              title={t('workflow.library.more')}
+            >
+              <MoreHorizontal size={17} aria-hidden />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            side="top"
+            className="flex max-h-[65dvh] w-64 max-w-[90vw] flex-col items-stretch overflow-auto p-2 [&_button]:justify-start"
+          >
+            {saveButton}
+            {hasGraph && !locked && (
+              <Button
+                variant={discarding ? 'destructive' : 'ghost'}
+                size="sm"
+                disabled={local.busy}
+                onClick={() => {
+                  if (!discarding) {
+                    setDiscarding(true);
+                    return;
+                  }
+                  setDiscarding(false);
+                  setMenu(false);
+                  editor.discardDraft();
+                }}
+              >
+                <Trash2 size={15} aria-hidden />
+                {discarding ? t('buttons.delete') : t('buttons.discard')}
+              </Button>
+            )}
+            {canStop && runId && (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={isCanceling}
+                onClick={async () => {
+                  setStopError('');
+                  try {
+                    await cancelRun(runId);
+                    setMenu(false);
+                  } catch (error) {
+                    setStopError(String(error));
+                  }
+                }}
+              >
+                <Square size={14} aria-hidden />
+                {t('workflow.library.stop')}
+              </Button>
+            )}
+            {canArchive && runId && (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={local.busy}
+                onClick={() => {
+                  editor.archive(runId);
+                  setMenu(false);
+                }}
+              >
+                <Archive size={15} aria-hidden />
+                {t('workflow.library.archive')}
+              </Button>
+            )}
+            {stopError && (
+              <p role="alert" className="text-sm text-error">
+                {stopError}
+              </p>
+            )}
+            {history}
+          </PopoverContent>
+        </Popover>
+      )}
+      {!expanded && local.error && (
+        <span
+          role="alert"
+          className="min-w-0 truncate text-error"
+          title={local.error}
+        >
+          {local.error}
+        </span>
+      )}
     </div>
   );
   return (
     <>
+      {dialog}
       {summaryHost && createPortal(summary, summaryHost)}
       {expanded && (hasGraph || dirty) && (
         <aside
@@ -261,37 +442,13 @@ function WorkflowPanel({ sessionId, workspaceId, summaryHost }: Props) {
                 {t('workflow.draft.invalid')}
               </p>
             )}
-            {hasGraph && (
-              <details>
-                <summary className="cursor-pointer">
-                  {t('workflow.editor.saveAsTemplate')}
-                </summary>
-                <form
-                  className="mt-2 flex flex-wrap gap-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    if (ready) editor.saveTemplate(name);
-                  }}
-                >
-                  <input
-                    className="min-w-0 flex-1 rounded border border-secondary bg-primary px-2"
-                    aria-label={t('workflow.editor.workflowNamePlaceholder')}
-                    placeholder={t('workflow.editor.workflowNamePlaceholder')}
-                    value={name}
-                    onChange={(event) => setName(event.target.value)}
-                  />
-                  <Button size="sm" disabled={!ready || !name.trim()}>
-                    {t('buttons.save')}
-                  </Button>
-                </form>
-                {local.savedTemplate && (
-                  <p role="status">
-                    {t('workflow.editor.templateSavedMessage', {
-                      name: local.savedTemplate,
-                    })}
-                  </p>
-                )}
-              </details>
+            {saveButton}
+            {local.savedTemplate && (
+              <p role="status">
+                {t('workflow.editor.templateSavedMessage', {
+                  name: local.savedTemplate,
+                })}
+              </p>
             )}
           </div>
           {((hasGraph && !runId) || dirty) && (

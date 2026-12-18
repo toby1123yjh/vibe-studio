@@ -1404,6 +1404,20 @@
       "openCanvas": "Open workflow",
       "openCanvasAria": "Open workflow attempt"
     },
+    "library": {
+      "save": "ワークフローとして保存",
+      "callable": "同じプロジェクトの会話で利用可能にする",
+      "description": "利用場面",
+      "more": "ワークフローの操作",
+      "history": "実行履歴",
+      "archive": "アーカイブして管理を終了",
+      "stop": "実行を停止",
+      "add": "パラメーターを追加",
+      "parameter": "パラメーター名",
+      "original": "置換する原文",
+      "remove": "パラメーターを削除",
+      "proposed": "保存待ち"
+    },
     "draft": {
       "back": "会話に戻る",
       "canvas": "ワークフローキャンバス",

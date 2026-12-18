@@ -58,15 +58,15 @@ export function useSessionDraft(sessionId: string, workspaceId: string) {
     ...read,
     enabled: !local.busy,
     refetchInterval: (current) =>
-      !current.state.data?.runId && (running || current.state.data)
+      running || (current.state.data && !current.state.data.runId)
         ? 1500
         : false,
   });
   const latest = query.data;
   const refresh = query.refetch;
   useEffect(() => {
-    if (lastRun && !running && !local.busy && !latest?.runId) void refresh();
-  }, [lastRun, running, local.busy, latest?.runId, refresh]);
+    if (lastRun && !running && !local.busy) void refresh();
+  }, [lastRun, running, local.busy, refresh]);
   const merged = useMemo(
     () => (latest ? mergeDraft(latest, local.edits) : null),
     [latest, local.edits]
@@ -77,8 +77,19 @@ export function useSessionDraft(sessionId: string, workspaceId: string) {
   }, [merged, local.edits.length, update]);
 
   const runId = latest?.runId;
+  const history = useQuery({
+    queryKey: [
+      'workflow-management',
+      hostId,
+      'history',
+      sessionId,
+      latest?.draftId ?? null,
+    ],
+    queryFn: ({ signal }) => api.history(signal),
+    retry: false,
+  });
   useEffect(() => {
-    if (!runId) return;
+    if (!runId && !latest?.draftId) return;
     void invalidateSessionDiscovery(client);
     for (const key of [
       ['workflow-management', hostId, 'context', sessionId],
@@ -88,7 +99,7 @@ export function useSessionDraft(sessionId: string, workspaceId: string) {
       ['project-sessions'],
     ])
       void client.invalidateQueries({ queryKey: key });
-  }, [client, hostId, sessionId, workspaceId, runId]);
+  }, [client, hostId, sessionId, workspaceId, runId, latest?.draftId]);
 
   async function execute(action: () => Promise<SessionDraft | null | void>) {
     if (store.getState().busy) return;
@@ -141,6 +152,43 @@ export function useSessionDraft(sessionId: string, workspaceId: string) {
     context: context.data,
     readError: query.error,
     refresh: query.refetch,
+    history: history.data ?? [],
+    discardDraft() {
+      if (!revision || latest?.confirmationId || local.busy) return;
+      void execute(async () => {
+        await api.discard(revision);
+        update({
+          expanded: false,
+          selectedId: undefined,
+          edits: [],
+          retryConfirm: undefined,
+        });
+        return null;
+      });
+    },
+    archive(run: string) {
+      void execute(async () => {
+        await api.archive(run);
+        update({
+          expanded: false,
+          selectedId: undefined,
+          edits: [],
+          retryConfirm: undefined,
+        });
+        await Promise.all(
+          ['history', 'context', 'notifications'].map((key) =>
+            client.invalidateQueries({
+              queryKey: ['workflow-management', hostId, key, sessionId],
+            })
+          )
+        );
+        await invalidateSessionDiscovery(client);
+        await client.invalidateQueries({
+          queryKey: sessionExecutorConfigKey(hostId, sessionId),
+        });
+        return null;
+      });
+    },
     toggle(expanded: boolean) {
       update({ expanded });
     },
@@ -211,15 +259,13 @@ export function useSessionDraft(sessionId: string, workspaceId: string) {
         return canceled ?? null;
       });
     },
-    saveTemplate(name: string) {
-      if (!revision || merged?.pending.length || !name.trim()) return;
-      void execute(async () => {
-        await api.template({ ...revision, name: name.trim() });
-        update({ savedTemplate: name.trim() });
-        void client.invalidateQueries({
-          queryKey: workflowTemplateQueryKeys.host(hostId),
-        });
+    async saveTemplate(payload: Parameters<typeof api.template>[0]) {
+      await api.template(payload);
+      update({ savedTemplate: payload.name });
+      void client.invalidateQueries({
+        queryKey: workflowTemplateQueryKeys.host(hostId),
       });
+      void refresh();
     },
   };
 }

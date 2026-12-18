@@ -3,14 +3,11 @@ import {
   useWorkflowTemplateMutations,
 } from '@/shared/hooks/useWorkflowTemplates';
 import { scheduledTaskQueryKeys } from '@/shared/hooks/useScheduledTasks';
-import { useWorkflowAttemptsForProjects } from '@/shared/hooks/useWorkflowAttempts';
+import { WorkflowLibrarySettings } from './WorkflowLibrary';
 import { useQueries } from '@tanstack/react-query';
 import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type {
-  WorkflowAttemptResponse,
-  WorkflowTemplateResponse,
-} from 'shared/types';
+import type { WorkflowTemplateResponse } from 'shared/types';
 import { useAppShellProjects } from '@/shared/hooks/useAppShellProjects';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 import { createScheduledTaskApi } from '@/shared/lib/scheduledTaskApi';
@@ -45,7 +42,6 @@ import {
   LoadingState,
 } from '@vibe/ui/components/StateSurface';
 import {
-  ArrowUpRight,
   Bot,
   CalendarClock,
   Folder,
@@ -67,10 +63,6 @@ export interface WorkflowTemplateListPageProps {
 type WorkflowListAction =
   | { kind: 'create' }
   | { kind: 'open' | 'mainAgent'; template: WorkflowTemplateResponse };
-
-type WorkflowListEntry =
-  | { kind: 'definition'; workflow: WorkflowTemplateResponse }
-  | { kind: 'instance'; workflow: WorkflowAttemptResponse };
 
 export function WorkflowTemplateListPage({
   projectId,
@@ -98,42 +90,15 @@ export function WorkflowTemplateListPage({
   const templates = (data?.workflows ?? []).filter(
     (template) => template.source === 'project'
   );
-  const attemptQueries = useWorkflowAttemptsForProjects(
-    projectId
-      ? [projectId]
-      : (projects?.items.map((project) => project.id) ?? [])
+  const entries = templates.sort((left, right) =>
+    right.updated_at.localeCompare(left.updated_at)
   );
-  const entries: WorkflowListEntry[] = [
-    ...attemptQueries.flatMap((query) =>
-      (query.data?.attempts ?? []).map((workflow) => ({
-        kind: 'instance' as const,
-        workflow,
-      }))
-    ),
-    ...templates.map((workflow) => ({
-      kind: 'definition' as const,
-      workflow,
-    })),
-  ];
-  entries.sort((left, right) =>
-    right.workflow.updated_at.localeCompare(left.workflow.updated_at)
-  );
-  const listError = error ?? attemptQueries.find((query) => query.error)?.error;
-  const isListFetching =
-    isFetching || attemptQueries.some((query) => query.isFetching);
+  const listError = error;
+  const isListFetching = isFetching;
   const projectDiscoveryFailed =
     !projectId && (projects?.isError || projects?.isFetchNextPageError);
-  const isDiscoveringAttempts =
-    (!projectId &&
-      !!projects &&
-      (projects.isLoading ||
-        (projects.hasNextPage &&
-          !projects.isError &&
-          !projects.isFetchNextPageError))) ||
-    attemptQueries.some((query) => query.isPending);
   const refetchList = () => {
     void refetch();
-    attemptQueries.forEach((query) => void query.refetch());
   };
   const scheduleProjectIds = [
     ...new Set(
@@ -227,7 +192,7 @@ export function WorkflowTemplateListPage({
     }
   };
 
-  if (!entries.length && (isLoading || isDiscoveringAttempts) && !listError) {
+  if (!entries.length && isLoading && !listError) {
     return (
       <LoadingState
         className="vk-workflow-directory__state"
@@ -477,11 +442,8 @@ export function WorkflowTemplateListPage({
           role="list"
           aria-label={t('workflow.templates.title')}
         >
-          {entries.map((entry) => {
-            const { workflow } = entry;
-            const template =
-              entry.kind === 'definition' ? entry.workflow : null;
-            const attempt = entry.kind === 'instance' ? entry.workflow : null;
+          {entries.map((workflow) => {
+            const template = workflow;
             const targetProjectId = workflow.project_id ?? projectId;
             const scheduledTask =
               scheduledTasks.find(
@@ -491,27 +453,13 @@ export function WorkflowTemplateListPage({
               ) ?? null;
             const workflowName =
               workflow.name || t('workflow.templates.untitled');
-            const entryKey = `${entry.kind}:${workflow.id}`;
+            const entryKey = workflow.id;
             const updatedAt = new Date(workflow.updated_at);
             const projectName = workflow.project_id
               ? (projectNames.get(workflow.project_id) ?? workflow.project_id)
               : null;
             const openWorkflow = () => {
-              if (attempt) {
-                if (attempt.latest_run_id) {
-                  navigation.goToProjectWorkflowRun(
-                    attempt.project_id,
-                    attempt.latest_run_id
-                  );
-                } else {
-                  navigation.goToProjectWorkflowEdit(
-                    attempt.project_id,
-                    attempt.workflow_id
-                  );
-                }
-              } else if (template) {
-                handleAction({ kind: 'open', template });
-              }
+              handleAction({ kind: 'open', template });
             };
 
             return (
@@ -537,12 +485,8 @@ export function WorkflowTemplateListPage({
                   </span>
                   <div className="vk-workflow-directory__copy">
                     <h2 title={workflowName}>{workflowName}</h2>
-                    {attempt || template?.description ? (
-                      <p title={template?.description || undefined}>
-                        {attempt
-                          ? t('workflow.management.taskWorkflow')
-                          : template?.description}
-                      </p>
+                    {template.description ? (
+                      <p title={template.description}>{template.description}</p>
                     ) : null}
                   </div>
                   <div
@@ -561,17 +505,13 @@ export function WorkflowTemplateListPage({
                   <div className="vk-workflow-directory__footer">
                     <span
                       className="vk-workflow-directory__status"
-                      data-status={attempt?.status ?? 'definition'}
+                      data-status="definition"
                     >
                       <span
                         className="vk-workflow-directory__status-dot"
                         aria-hidden="true"
                       />
-                      <span>
-                        {attempt
-                          ? t(`workflow.management.status.${attempt.status}`)
-                          : t('workflow.management.workflowDesign')}
-                      </span>
+                      <span>{t('workflow.management.workflowDesign')}</span>
                     </span>
                     <time
                       className="vk-workflow-directory__updated"
@@ -620,81 +560,59 @@ export function WorkflowTemplateListPage({
                     >
                       {workflowName}
                     </p>
-                    {attempt ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        className="vk-workflow-directory__action"
-                        onClick={() => {
-                          setOpenActionsFor(null);
-                          navigation.goToProjectTask(
-                            attempt.project_id,
-                            attempt.task_id
-                          );
-                        }}
-                      >
-                        <span className="vk-workflow-directory__action-label">
-                          <ArrowUpRight size={16} aria-hidden="true" />
-                          {t('workflow.management.openTask')}
-                        </span>
-                      </Button>
-                    ) : template ? (
-                      <>
+                    {openActionsFor === entryKey && (
+                      <WorkflowLibrarySettings workflowId={template.id} />
+                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className="vk-workflow-directory__action"
+                      disabled={!!error}
+                      onClick={() => {
+                        setOpenActionsFor(null);
+                        handleAction({ kind: 'mainAgent', template });
+                      }}
+                    >
+                      <span className="vk-workflow-directory__action-label">
+                        <Bot size={16} aria-hidden="true" />
+                        {t('workflow.management.mainAgent')}
+                      </span>
+                    </Button>
+                    {targetProjectId ? (
+                      <div className="vk-workflow-directory__schedule">
                         <Button
                           type="button"
                           variant="ghost"
                           className="vk-workflow-directory__action"
-                          disabled={!!error}
                           onClick={() => {
                             setOpenActionsFor(null);
-                            handleAction({ kind: 'mainAgent', template });
+                            void ScheduledTaskDialog.show({
+                              projectId: targetProjectId,
+                              workflowId: template.id,
+                              workflowName,
+                              existingTask: scheduledTask,
+                            });
                           }}
                         >
                           <span className="vk-workflow-directory__action-label">
-                            <Bot size={16} aria-hidden="true" />
-                            {t('workflow.management.mainAgent')}
+                            <CalendarClock size={16} aria-hidden="true" />
+                            {t('workflow.schedule.button')}
                           </span>
                         </Button>
-                        {targetProjectId ? (
-                          <div className="vk-workflow-directory__schedule">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              className="vk-workflow-directory__action"
-                              onClick={() => {
-                                setOpenActionsFor(null);
-                                void ScheduledTaskDialog.show({
-                                  projectId: targetProjectId,
-                                  workflowId: template.id,
-                                  workflowName,
-                                  existingTask: scheduledTask,
-                                });
-                              }}
-                            >
-                              <span className="vk-workflow-directory__action-label">
-                                <CalendarClock size={16} aria-hidden="true" />
-                                {t('workflow.schedule.button')}
-                              </span>
-                            </Button>
-                            <p>
-                              {t('workflow.schedule.summaryPrefix', {
-                                summary: getScheduledTaskSummary(
-                                  scheduledTask,
-                                  t
-                                ),
-                              })}
-                            </p>
-                          </div>
-                        ) : null}
-                        <div className="vk-workflow-directory__external-access">
-                          <WorkflowExternalAccessSwitch
-                            workflowId={template.id}
-                            enabled={template.external_enabled ?? false}
-                            disabled={!!error}
-                          />
-                        </div>
-                      </>
+                        <p>
+                          {t('workflow.schedule.summaryPrefix', {
+                            summary: getScheduledTaskSummary(scheduledTask, t),
+                          })}
+                        </p>
+                      </div>
                     ) : null}
+                    <div className="vk-workflow-directory__external-access">
+                      <WorkflowExternalAccessSwitch
+                        workflowId={template.id}
+                        enabled={template.external_enabled ?? false}
+                        disabled={!!error}
+                      />
+                    </div>
                   </PopoverContent>
                 </Popover>
               </div>

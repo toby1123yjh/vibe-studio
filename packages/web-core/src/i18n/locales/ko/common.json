@@ -1404,6 +1404,20 @@
       "openCanvas": "Open workflow",
       "openCanvasAria": "Open workflow attempt"
     },
+    "library": {
+      "save": "워크플로로 저장",
+      "callable": "같은 프로젝트의 대화에서 사용 허용",
+      "description": "사용 사례",
+      "more": "워크플로 작업",
+      "history": "실행 기록",
+      "archive": "보관하고 관리 종료",
+      "stop": "실행 중지",
+      "add": "매개변수 추가",
+      "parameter": "매개변수 이름",
+      "original": "바꿀 원문",
+      "remove": "매개변수 삭제",
+      "proposed": "저장 대기"
+    },
     "draft": {
       "back": "대화로 돌아가기",
       "canvas": "워크플로 캔버스",

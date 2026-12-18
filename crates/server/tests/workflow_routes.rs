@@ -656,6 +656,18 @@ async fn setup_workflow_pool() -> SqlitePool {
     .execute(&pool)
     .await
     .expect("apply workflow node coordination fixture schema");
+    sqlx::raw_sql(include_str!(
+        "../../db/migrations/20261216010000_workflow_draft_launches.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("apply draft launch schema");
+    sqlx::raw_sql(include_str!(
+        "../../db/migrations/20261218000000_session_workflow_library.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("apply session workflow library schema");
     sqlx::query("INSERT INTO fixture_project_root(directory_path) VALUES (?)")
         .bind(project_directories.path().to_string_lossy().as_ref())
         .execute(&pool)

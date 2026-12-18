@@ -650,6 +650,267 @@ fn initial_operations() -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn edited_library_workflow_preserves_parameters_and_rejects_stale_copies() {
+    use composition::library;
+    let fixture = Fixture::new(false).await;
+    let pool = &fixture.pool;
+    let (session, draft, caller) = draft_conversation(&fixture).await;
+    let mut operations = initial_operations();
+    operations[1]["prompt"] = json!("Build API for {{input}}");
+    operations[1]["checks"] = json!(["Validate API"]);
+    let first = composition::edit(
+        pool,
+        session,
+        draft_edit(&draft, "first", operations),
+        Some(&caller),
+    )
+    .await
+    .unwrap();
+    let propose = |parameters| {
+        serde_json::from_value(json!({"name":"Feature","parameters":parameters})).unwrap()
+    };
+    assert!(
+        library::publish(
+            pool,
+            session,
+            confirm_version(&first),
+            propose(json!({"feature":"input"})),
+            true
+        )
+        .await
+        .is_err()
+    );
+    let saved = library::publish(
+        pool,
+        session,
+        confirm_version(&first),
+        propose(json!({"feature":"API"})),
+        true,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE workflows SET graph_json=replace(graph_json,'Build ','Document '), revision=revision+1 WHERE id=?").bind(saved).execute(pool).await.unwrap();
+    let (other, empty, second) = draft_conversation(&fixture).await;
+    let view = composition::mcp(pool, &second, "getWorkflow", &json!({"workflowId":saved}))
+        .await
+        .unwrap()
+        .unwrap();
+    let request = json!({"draftId":empty.draft_id,"baseRevision":0,"requestId":"copy","workflowId":saved,"revision":view["workflow"]["revision"],"goal":"Document orders","parameters":{"feature":"orders"}});
+    let copy = composition::mcp(pool, &second, "prepareWorkflow", &request)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(copy["nodes"][0]["prompt"], "Document orders for {{input}}");
+    assert_eq!(copy["nodes"][0]["checks"], json!(["Validate orders"]));
+    let current = composition::read(pool, other).await.unwrap().unwrap();
+    sqlx::query("UPDATE workflows SET revision=revision+1 WHERE id=?")
+        .bind(saved)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        composition::confirm(pool, other, confirm_version(&current))
+            .await
+            .is_err()
+    );
+    assert!(
+        library::discard(pool, other, confirm_version(&empty))
+            .await
+            .is_err()
+    );
+    library::discard(pool, other, confirm_version(&current))
+        .await
+        .unwrap();
+    assert!(composition::read(pool, other).await.unwrap().is_none());
+    assert!(
+        composition::mcp(pool, &second, "getWorkflowDraft", &json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        library::publish(
+            pool,
+            other,
+            confirm_version(&current),
+            propose(json!({})),
+            true
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(fixture.count("workflow_runs").await, 0);
+}
+
+#[tokio::test]
+async fn composition_reuses_only_permitted_definitions_and_keeps_runs_independent() {
+    use composition::library;
+    let fixture = Fixture::new(false).await;
+    let pool = &fixture.pool;
+    let (session, draft, caller) = draft_conversation(&fixture).await;
+    let first = composition::edit(
+        pool,
+        session,
+        draft_edit(&draft, "first", initial_operations()),
+        Some(&caller),
+    )
+    .await
+    .unwrap();
+    let proposal =
+        json!({"name":"Feature","description":"Develop two pages","parameters":{"feature":"API"}});
+    let count = fixture.count("workflows").await;
+    let suggested = composition::mcp(
+        pool,
+        &caller,
+        "saveWorkflow",
+        &json!({"draftId":first.draft_id,"baseRevision":1,"proposal":proposal}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(suggested["pendingUserConfirmation"], true);
+    assert_eq!(fixture.count("workflows").await, count);
+    let saved = library::publish(
+        pool,
+        session,
+        confirm_version(&first),
+        serde_json::from_value(proposal).unwrap(),
+        false,
+    )
+    .await
+    .unwrap();
+    let (other, empty, second) = draft_conversation(&fixture).await;
+    let lookup = json!({"workflowId":saved});
+    assert!(
+        composition::mcp(pool, &second, "getWorkflow", &lookup)
+            .await
+            .is_err()
+    );
+    assert!(library::access(pool, saved, Some(true)).await.unwrap());
+    let listed = composition::mcp(pool, &second, "listWorkflows", &json!({}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed["workflows"][0]["id"], json!(saved));
+    let view = composition::mcp(pool, &second, "getWorkflow", &lookup)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(view["parameters"], json!(["feature"]));
+    let mut request = json!({"draftId":empty.draft_id,"baseRevision":0,"requestId":"apply","workflowId":saved,"revision":view["workflow"]["revision"],"goal":"Implement coupons","parameters":{}});
+    assert!(
+        composition::mcp(pool, &second, "prepareWorkflow", &request)
+            .await
+            .is_err()
+    );
+    request["parameters"] = json!({"feature":"coupons"});
+    for _ in 0..2 {
+        let copy = composition::mcp(pool, &second, "prepareWorkflow", &request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(copy["revision"], 1);
+        assert_eq!(copy["nodes"][0]["prompt"], "Build coupons");
+    }
+    let copy = composition::read(pool, other).await.unwrap().unwrap();
+    assert_eq!(fixture.count("workflow_runs").await, 0);
+    library::access(pool, saved, Some(false)).await.unwrap();
+    assert!(
+        composition::confirm(pool, other, confirm_version(&copy))
+            .await
+            .is_err()
+    );
+    library::access(pool, saved, Some(true)).await.unwrap();
+    let started = composition::confirm(pool, other, confirm_version(&copy))
+        .await
+        .unwrap();
+    let run = started.run_id.unwrap();
+    assert!(library::archive(pool, other, run).await.is_err());
+    assert!(composition::open(pool, other).await.is_err());
+    assert_eq!(
+        library::history(pool, None, Some(saved))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    fixture.dispatch(run, &fixture.agent(None)).await;
+    let finished = composition::mcp(pool, &second, "getWorkflowDraft", &json!({}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(finished["finishedRunId"], json!(run));
+    let next = composition::mcp(
+        pool,
+        &second,
+        "getWorkflowDraft",
+        &json!({"newAfterRunId":run}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_ne!(next["draftId"], json!(copy.draft_id));
+    assert_eq!(
+        library::history(pool, Some(other), None)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        composition::confirm(pool, other, confirm_version(&copy))
+            .await
+            .is_err()
+    );
+    let fresh = composition::read(pool, other).await.unwrap().unwrap();
+    let ready = composition::edit(
+        pool,
+        other,
+        draft_edit(&fresh, "second", initial_operations()),
+        Some(&second),
+    )
+    .await
+    .unwrap();
+    let again = composition::confirm(pool, other, confirm_version(&ready))
+        .await
+        .unwrap();
+    assert_ne!(again.instance_id, started.instance_id);
+    assert_ne!(again.run_id, started.run_id);
+    assert_eq!(fixture.count("workflow_runs").await, 2);
+    let original = composition::read(pool, session).await.unwrap().unwrap();
+    assert_eq!(original.draft.nodes[0].prompt, "Build API");
+    let directory = workflows::list_project_workflows(pool, fixture.project_id)
+        .await
+        .unwrap();
+    assert!(directory.iter().any(|item| item.id == saved));
+    assert!(
+        !directory
+            .iter()
+            .any(|item| Some(item.id) == started.confirmation_id
+                || Some(item.id) == again.confirmation_id)
+    );
+    let attempts = workflows::list_workflow_attempts_for_project(pool, fixture.project_id)
+        .await
+        .unwrap();
+    assert!(
+        !attempts
+            .iter()
+            .any(|item| Some(item.id) == started.instance_id || Some(item.id) == again.instance_id)
+    );
+    assert!(
+        library::history(pool, Some(session), None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        library::access(pool, started.confirmation_id.unwrap(), Some(true))
+            .await
+            .is_err()
+    );
+    assert!(library::archive(pool, other, run).await.is_err());
+}
+
+#[tokio::test]
 async fn composition_preserves_manual_edits_and_runs_the_confirmed_graph_once() {
     let fixture = Fixture::new(false).await;
     let pool = &fixture.pool;

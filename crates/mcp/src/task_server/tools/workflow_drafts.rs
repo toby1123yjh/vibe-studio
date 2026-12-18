@@ -23,6 +23,57 @@ struct GetWorkflowDraft {
     )]
     #[schemars(with = "Uuid")]
     draft_id: Option<Uuid>,
+    #[serde(
+        default,
+        deserialize_with = "non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(
+        with = "Uuid",
+        description = "Only for a new task: archive the finishedRunId returned by the last read and start a fresh draft. Omit draftId when doing this."
+    )]
+    new_after_run_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListWorkflows {}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetWorkflow {
+    workflow_id: Uuid,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrepareWorkflow {
+    draft_id: Uuid,
+    base_revision: i64,
+    request_id: String,
+    workflow_id: Uuid,
+    revision: i64,
+    goal: String,
+    parameters: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Proposal {
+    name: String,
+    description: String,
+    #[schemars(
+        description = "Map each reusable parameter name to its exact original text in this draft. Do not include credentials or overlapping values."
+    )]
+    parameters: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveWorkflow {
+    draft_id: Uuid,
+    base_revision: i64,
+    proposal: Proposal,
 }
 
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
@@ -116,6 +167,44 @@ struct BindWorkflowSession {
 #[tool_router(router = workflow_draft_tools_router, vis = "pub(crate)")]
 impl McpServer {
     #[tool(
+        name = "listWorkflows",
+        description = "List reusable workflows enabled for conversations in this project. No execution."
+    )]
+    async fn list_workflows(
+        &self,
+        Parameters(request): Parameters<ListWorkflows>,
+    ) -> ToolCallResult {
+        self.workflow_tool("listWorkflows", &request).await
+    }
+
+    #[tool(
+        name = "getWorkflow",
+        description = "Read a listed workflow's revision, work nodes and required input parameter names."
+    )]
+    async fn get_workflow(&self, Parameters(request): Parameters<GetWorkflow>) -> ToolCallResult {
+        self.workflow_tool("getWorkflow", &request).await
+    }
+
+    #[tool(
+        name = "prepareWorkflow",
+        description = "Copy a listed revision into this session's empty draft. Provide this task's goal, each parameter from getWorkflow (or {}), and a fresh requestId. The user must click to execute."
+    )]
+    async fn prepare_workflow(
+        &self,
+        Parameters(request): Parameters<PrepareWorkflow>,
+    ) -> ToolCallResult {
+        self.workflow_tool("prepareWorkflow", &request).await
+    }
+
+    #[tool(
+        name = "saveWorkflow",
+        description = "Propose saving this session's draft as a reusable project workflow. Extract task-specific inputs into parameters. Only a user click saves the definition, never this call."
+    )]
+    async fn save_workflow(&self, Parameters(request): Parameters<SaveWorkflow>) -> ToolCallResult {
+        self.workflow_tool("saveWorkflow", &request).await
+    }
+
+    #[tool(
         name = "getWorkflowDraft",
         description = "Read this session's workflow draft, revision, user choices and executors. Omit draftId on first access. Use an exact object from executors when assigning a node."
     )]
@@ -168,7 +257,22 @@ mod tests {
     fn draft_schemas_expose_only_the_expected_arguments() {
         let router = McpServer::workflow_draft_tools_router();
         for (tool, fields) in [
-            ("getWorkflowDraft", vec!["draftId"]),
+            ("getWorkflowDraft", vec!["draftId", "newAfterRunId"]),
+            ("listWorkflows", vec![]),
+            ("getWorkflow", vec!["workflowId"]),
+            (
+                "prepareWorkflow",
+                vec![
+                    "draftId",
+                    "baseRevision",
+                    "requestId",
+                    "workflowId",
+                    "revision",
+                    "goal",
+                    "parameters",
+                ],
+            ),
+            ("saveWorkflow", vec!["draftId", "baseRevision", "proposal"]),
             (
                 "composeWorkflow",
                 vec!["draftId", "baseRevision", "requestId", "operations"],
@@ -179,11 +283,12 @@ mod tests {
             ),
         ] {
             let schema = &router.get(tool).unwrap().input_schema;
-            let properties = schema["properties"].as_object().unwrap();
+            let properties = schema.get("properties").and_then(Value::as_object);
             let expected = fields.into_iter().collect::<BTreeSet<_>>();
             assert_eq!(
                 properties
-                    .keys()
+                    .into_iter()
+                    .flat_map(|fields| fields.keys())
                     .map(String::as_str)
                     .collect::<BTreeSet<_>>(),
                 expected
@@ -391,7 +496,7 @@ mod tests {
                 .collect::<BTreeSet<_>>();
             assert_eq!(
                 names,
-                BTreeSet::from(["getWorkflowDraft", "composeWorkflow", "bindWorkflowSession"])
+                BTreeSet::from(executors::workflow_mcp::DRAFT_TOOL_NAMES)
             );
             let instructions = server.get_info().instructions.unwrap();
             assert!(!instructions.contains("workflow_context"));

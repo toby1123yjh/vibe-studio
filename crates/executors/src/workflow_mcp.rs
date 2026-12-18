@@ -23,8 +23,15 @@ pub const EXECUTABLE_ENV: &str = "VIBE_WORKFLOW_MCP_EXECUTABLE";
 pub const BACKEND_URL_ENV: &str = "VIBE_BACKEND_URL";
 pub const READY_ADDRESS_ENV: &str = "MCP_WORKFLOW_READY_ADDRESS";
 pub const DRAFT_ENV: &str = "VIBE_WORKFLOW_DRAFT";
-pub const DRAFT_TOOL_NAMES: [&str; 3] =
-    ["bindWorkflowSession", "composeWorkflow", "getWorkflowDraft"];
+pub const DRAFT_TOOL_NAMES: [&str; 7] = [
+    "bindWorkflowSession",
+    "composeWorkflow",
+    "getWorkflow",
+    "getWorkflowDraft",
+    "listWorkflows",
+    "prepareWorkflow",
+    "saveWorkflow",
+];
 pub(crate) const SERVER_NAME_PREFIX: &str = "vk_";
 pub const CONTEXT_ENV_KEYS: [&str; 7] = [
     DRAFT_ENV,

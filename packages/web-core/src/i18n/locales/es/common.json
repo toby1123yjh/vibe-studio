@@ -1404,6 +1404,20 @@
       "openCanvas": "Open workflow",
       "openCanvasAria": "Open workflow attempt"
     },
+    "library": {
+      "save": "Guardar como flujo de trabajo",
+      "callable": "Permitir el uso en chats del proyecto",
+      "description": "Cuándo usarlo",
+      "more": "Acciones del flujo",
+      "history": "Historial de ejecuciones",
+      "archive": "Archivar y finalizar la gestión",
+      "stop": "Detener ejecución",
+      "add": "Añadir parámetro",
+      "parameter": "Nombre del parámetro",
+      "original": "Texto original",
+      "remove": "Eliminar parámetro",
+      "proposed": "Pendiente de guardar"
+    },
     "draft": {
       "back": "Volver al chat",
       "canvas": "Lienzo del flujo",

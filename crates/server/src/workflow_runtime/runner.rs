@@ -889,6 +889,7 @@ where
         directory_path,
         repo_overrides,
     } = request;
+    super::composition::ensure_reusable(pool, workflow_id).await?;
     let workflow = get_workflow_template(pool, workflow_id).await?;
     let mut graph: WorkflowGraph = serde_json::from_str(&workflow.graph_json)
         .map_err(|err| ApiError::BadRequest(format!("Invalid workflow graph JSON: {err}")))?;
@@ -1048,6 +1049,7 @@ pub async fn accept_workflow_run<W: WorkflowWorkspaceResolver>(
     let project_id = resolve_issue_project_id(pool, request.trigger.issue_id)
         .await?
         .ok_or_else(|| ApiError::BadRequest("Task not found".to_string()))?;
+    super::composition::ensure_reusable(pool, request.workflow_id).await?;
     let workflow = get_workflow_template(pool, request.workflow_id).await?;
     if workflow.project_id.is_some_and(|id| id != project_id) {
         return Err(ApiError::BadRequest(

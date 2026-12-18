@@ -20,7 +20,7 @@ use crate::{
     error::ApiError,
     workflow_runtime::{
         arena::{DeploymentWorkflowArenaCreator, DeploymentWorkflowArenaWinnerApplier},
-        composition::{self, Confirm, DraftView, Edit},
+        composition::{self, Confirm, DraftView, Edit, library},
         management::{
             self, AcceptedWorkflowSubmission, PrepareWorkflowMainSessionRequest,
             WorkflowContextView, WorkflowDispatchRequest, WorkflowInstanceView,
@@ -64,7 +64,14 @@ pub fn router() -> Router<DeploymentImpl> {
                 .route("/edit", post(edit_draft))
                 .route("/confirm", post(confirm_draft))
                 .route("/cancel", post(cancel_draft))
+                .route("/history", get(session_history))
+                .route("/archive", post(archive_run))
+                .route("/discard", post(discard_draft))
                 .route("/template", post(save_template)),
+        )
+        .route(
+            "/workflow-management/library/{workflow_id}",
+            get(library_info).post(set_access),
         )
         .route("/workflow-management/prepare-main-session", post(prepare))
         .route(
@@ -165,6 +172,12 @@ struct SaveTemplate {
     draft_id: Uuid,
     confirmed_revision: i64,
     name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    parameters: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    callable: bool,
 }
 
 async fn save_template(
@@ -176,9 +189,86 @@ async fn save_template(
         draft_id: request.draft_id,
         confirmed_revision: request.confirmed_revision,
     };
-    let id =
-        composition::save_template(&deployment.db().pool, session, revision, &request.name).await?;
+    let id = library::publish(
+        &deployment.db().pool,
+        session,
+        revision,
+        library::Proposal {
+            name: request.name,
+            description: request.description,
+            parameters: request.parameters,
+        },
+        request.callable,
+    )
+    .await?;
     Ok(Json(ApiResponse::success(serde_json::json!({"id": id}))))
+}
+
+type LibraryResponse = Result<Json<ApiResponse<Value>>, WorkflowManagementApiError>;
+
+async fn session_history(
+    State(deployment): State<DeploymentImpl>,
+    Path(session): Path<Uuid>,
+) -> LibraryResponse {
+    let history = library::history(&deployment.db().pool, Some(session), None).await?;
+    Ok(Json(ApiResponse::success(serde_json::json!(history))))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ArchiveRun {
+    run_id: Uuid,
+}
+
+async fn archive_run(
+    State(deployment): State<DeploymentImpl>,
+    Path(session): Path<Uuid>,
+    Json(request): Json<ArchiveRun>,
+) -> LibraryResponse {
+    library::archive(&deployment.db().pool, session, request.run_id).await?;
+    Ok(Json(ApiResponse::success(
+        serde_json::json!({"archived":true}),
+    )))
+}
+
+async fn discard_draft(
+    State(deployment): State<DeploymentImpl>,
+    Path(session): Path<Uuid>,
+    Json(request): Json<Confirm>,
+) -> LibraryResponse {
+    library::discard(&deployment.db().pool, session, request).await?;
+    Ok(Json(ApiResponse::success(
+        serde_json::json!({"discarded":true}),
+    )))
+}
+
+async fn library_info(
+    State(deployment): State<DeploymentImpl>,
+    Path(id): Path<Uuid>,
+) -> LibraryResponse {
+    let pool = &deployment.db().pool;
+    let callable = library::access(pool, id, None).await?;
+    let history = library::history(pool, None, Some(id)).await?;
+    Ok(Json(ApiResponse::success(
+        serde_json::json!({"callable":callable,"history":history}),
+    )))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Access {
+    callable: bool,
+}
+
+async fn set_access(
+    State(deployment): State<DeploymentImpl>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<Access>,
+) -> LibraryResponse {
+    let callable = library::access(&deployment.db().pool, id, Some(request.callable)).await?;
+    Ok(Json(ApiResponse::success(
+        serde_json::json!({"callable":callable}),
+    )))
 }
 
 fn local_caller(instance_id: Uuid) -> WorkflowManagementCaller {

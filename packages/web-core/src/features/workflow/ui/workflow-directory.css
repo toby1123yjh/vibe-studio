@@ -195,8 +195,7 @@
   right: var(--vk-space-3);
   width: var(--vk-workflow-directory-action-size);
   height: var(--vk-workflow-directory-action-size);
-  opacity: 0;
-  pointer-events: none;
+  opacity: 0.75;
   transition: opacity var(--vk-duration-fast) var(--vk-ease-standard);
 }
 
@@ -204,11 +203,12 @@
 .vk-workflow-directory__card:focus-within .vk-workflow-directory__more,
 .vk-workflow-directory__more[aria-expanded='true'] {
   opacity: 1;
-  pointer-events: auto;
 }
 
 .vk-workflow-directory__actions {
   width: min(280px, calc(100vw - var(--vk-space-4) * 2));
+  max-height: min(85dvh, var(--radix-popover-content-available-height, 85dvh));
+  overflow-y: auto;
   padding: var(--vk-space-2);
 }
 
@@ -308,7 +308,6 @@
 
   .vk-workflow-directory__more {
     opacity: 1;
-    pointer-events: auto;
   }
 }
 

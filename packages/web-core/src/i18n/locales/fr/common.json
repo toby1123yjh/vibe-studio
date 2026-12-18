@@ -1404,6 +1404,20 @@
       "openCanvas": "Open workflow",
       "openCanvasAria": "Open workflow attempt"
     },
+    "library": {
+      "save": "Enregistrer comme workflow",
+      "callable": "Autoriser les conversations du projet",
+      "description": "Cas d’utilisation",
+      "more": "Actions du workflow",
+      "history": "Historique des exécutions",
+      "archive": "Archiver et terminer le suivi",
+      "stop": "Arrêter l’exécution",
+      "add": "Ajouter un paramètre",
+      "parameter": "Nom du paramètre",
+      "original": "Texte original",
+      "remove": "Supprimer le paramètre",
+      "proposed": "À enregistrer"
+    },
     "draft": {
       "back": "Retour à la discussion",
       "canvas": "Canevas du workflow",

@@ -637,6 +637,8 @@ async fn get_workflow(
     State(deployment): State<DeploymentImpl>,
     Path(workflow_id): Path<Uuid>,
 ) -> Result<ResponseJson<WorkflowTemplateResponse>, ApiError> {
+    crate::workflow_runtime::composition::ensure_reusable(&deployment.db().pool, workflow_id)
+        .await?;
     Ok(ResponseJson(
         get_workflow_template(&deployment.db().pool, workflow_id).await?,
     ))
@@ -676,7 +678,7 @@ async fn set_external_access(
 ) -> Result<ResponseJson<MutationResponse<WorkflowTemplateResponse>>, ApiError> {
     let pool = &deployment.db().pool;
     ensure_system_workflows(pool).await?;
-    let changed=sqlx::query("UPDATE workflows SET external_enabled=?, updated_at=datetime('now','subsec') WHERE id=? AND id NOT IN (SELECT workflow_id FROM workflow_attempts) AND NOT EXISTS(SELECT 1 FROM workflow_drafts WHERE confirmation_id=workflows.id)")
+    let changed=sqlx::query("UPDATE workflows SET external_enabled=?, updated_at=datetime('now','subsec') WHERE id=? AND id NOT IN (SELECT workflow_id FROM workflow_attempts) AND conversation_private=0")
         .bind(request.enabled).bind(id).execute(pool).await?.rows_affected();
     if changed == 0 {
         return Err(ApiError::BadRequest(
@@ -738,7 +740,7 @@ pub async fn list_project_workflows(
         r#"
         )
           AND id NOT IN (SELECT workflow_id FROM workflow_attempts)
-          AND NOT EXISTS (SELECT 1 FROM workflow_drafts WHERE confirmation_id=workflows.id)
+          AND conversation_private=0
         ORDER BY
             CASE source WHEN 'system' THEN 0 ELSE 1 END,
             name ASC,
@@ -1064,6 +1066,9 @@ pub async fn list_workflow_attempts_for_project(
         FROM workflow_attempts attempt
         JOIN tasks task ON task.id = attempt.task_id
         WHERE task.project_id = ?
+          AND NOT EXISTS (SELECT 1 FROM workflow_attempt_sources src
+                          JOIN workflows publication ON publication.id=src.template_id
+                          WHERE src.attempt_id=attempt.id AND publication.conversation_private=1)
         ORDER BY attempt.updated_at DESC, attempt.created_at DESC
         "#,
     )
@@ -1096,7 +1101,7 @@ pub async fn persist_workflow_graph(
             updated_at = datetime('now', 'subsec')
         WHERE id = ? AND revision = ?
           AND NOT EXISTS(SELECT 1 FROM workflow_attempts a WHERE a.workflow_id=workflows.id AND a.definition_locked_at IS NOT NULL)
-          AND NOT EXISTS(SELECT 1 FROM workflow_drafts WHERE confirmation_id=workflows.id)
+          AND conversation_private=0
         RETURNING id, source, project_id, name, description, graph_json,
                   revision, external_enabled, main_agent_config_json, main_agent_prompt, created_at, updated_at
         "#,
@@ -1287,6 +1292,17 @@ pub async fn delete_issue_workflow_attempt(
     }
 
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM workflow_drafts WHERE instance_id=? AND archived_at IS NULL)",
+    )
+    .bind(attempt_id)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        return Err(ApiError::Conflict(
+            "Archive this workflow in the conversation before deleting its run history".into(),
+        ));
+    }
     let run_ids: Vec<Uuid> =
         sqlx::query_scalar("SELECT id FROM workflow_runs WHERE attempt_id=? OR workflow_id=?")
             .bind(attempt.id)
@@ -1728,7 +1744,7 @@ pub async fn update_workflow_template(
             updated_at = datetime('now', 'subsec')
         WHERE id = ? AND revision = ?
           AND NOT EXISTS(SELECT 1 FROM workflow_attempts a WHERE a.workflow_id=workflows.id AND a.definition_locked_at IS NOT NULL)
-          AND NOT EXISTS(SELECT 1 FROM workflow_drafts WHERE confirmation_id=workflows.id)
+          AND conversation_private=0
         RETURNING id, source, project_id, name, description, graph_json,
                   revision, external_enabled, main_agent_config_json, main_agent_prompt, created_at, updated_at
         "#,
@@ -1881,7 +1897,7 @@ async fn list_all_workflows(pool: &SqlitePool) -> Result<Vec<WorkflowTemplateRes
             OR source != 'system'
         )
           AND id NOT IN (SELECT workflow_id FROM workflow_attempts)
-          AND NOT EXISTS (SELECT 1 FROM workflow_drafts WHERE confirmation_id=workflows.id)
+          AND conversation_private=0
         ORDER BY
             CASE source WHEN 'system' THEN 0 ELSE 1 END,
             name ASC,

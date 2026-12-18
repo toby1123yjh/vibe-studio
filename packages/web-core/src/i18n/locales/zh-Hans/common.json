@@ -749,6 +749,20 @@
       "openCanvas": "打开工作流",
       "openCanvasAria": "打开工作流执行"
     },
+    "library": {
+      "save": "保存为工作流",
+      "callable": "允许同项目会话调用",
+      "description": "适用场景",
+      "more": "工作流操作",
+      "history": "运行历史",
+      "archive": "归档并结束管理",
+      "stop": "停止执行",
+      "add": "添加参数",
+      "parameter": "参数名",
+      "original": "要替换的原文",
+      "remove": "移除参数",
+      "proposed": "待保存"
+    },
     "draft": {
       "back": "返回对话",
       "canvas": "工作流画布",

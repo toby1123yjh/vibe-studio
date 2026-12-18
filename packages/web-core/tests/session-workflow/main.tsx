@@ -7,6 +7,7 @@ import '../../../ui/src/styles/tokens.css';
 import { AppNavigationProvider } from '@/shared/hooks/useAppNavigation';
 import { AppShellProjectsProvider } from '@/shared/hooks/useAppShellProjects';
 import { SessionWorkflow } from '@/features/workflow/ui/SessionWorkflow';
+import { WorkflowLibrarySettings } from '@/features/workflow/ui/WorkflowLibrary';
 import { AgentRunSessionProvider } from '@/features/agent-runtime/model/AgentRunSessionContext';
 
 function Conversation() {
@@ -44,9 +45,21 @@ function Conversation() {
 
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={new QueryClient()}>
-    <AppNavigationProvider value={{} as never}>
+    <AppNavigationProvider
+      value={
+        {
+          goToProjectWorkflowRun: (project: string, run: string) => {
+            window.location.hash = `${project}/${run}`;
+          },
+        } as never
+      }
+    >
       <AppShellProjectsProvider value={{ deployment: 'local' } as never}>
-        <Conversation />
+        {window.location.search === '?library' ? (
+          <WorkflowLibrarySettings workflowId="W1" />
+        ) : (
+          <Conversation />
+        )}
       </AppShellProjectsProvider>
     </AppNavigationProvider>
   </QueryClientProvider>

@@ -61,10 +61,12 @@ test('an empty draft stays invisible and a bound run refreshes without opening a
       });
     return respond(null);
   });
-  const emptyRead = page.waitForResponse((response) =>
-    response.url().endsWith('/S1/draft')
+  await page.route('https://fonts.googleapis.com/**', (route) => route.abort());
+  const emptyRead = page.waitForResponse(
+    (response) => response.url().endsWith('/S1/draft'),
+    { timeout: 25000 }
   );
-  await page.goto('/');
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
   await emptyRead;
   const summary = page.locator('.session-workflow-toolbar');
   await expect(summary).toHaveCount(0);
@@ -356,11 +358,24 @@ test('edit and confirm in the same conversation across polling, conflicts and re
       (element) => element.scrollWidth <= element.clientWidth
     )
   ).toBe(true);
-  await panel.getByText('Save as template').click();
-  await panel.getByPlaceholder('Workflow name').fill('Example');
-  await save.click();
+  await panel.getByText('Save as workflow').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByPlaceholder('Workflow name').fill('Example');
+  await dialog.getByRole('switch').click();
+  await dialog.getByText('Add parameter').click();
+  await dialog.getByLabel('Parameter name').fill('task');
+  await dialog.getByLabel('Original text').fill('Updated');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   const revision = { draftId: 'D1', confirmedRevision: 4 };
-  await expect.poll(() => template).toEqual({ ...revision, name: 'Example' });
+  await expect
+    .poll(() => template)
+    .toEqual({
+      ...revision,
+      name: 'Example',
+      callable: true,
+      description: '',
+      parameters: { task: 'Updated' },
+    });
   await panel.getByText('Run revision 4').click();
   await expect(panel).toContainText('submit failed');
   await panel.getByText('Retry revision 4').click();
@@ -381,4 +396,145 @@ test('edit and confirm in the same conversation across polling, conflicts and re
   expect(confirmations).toEqual([revision, revision, revision]);
   expect(refreshed).toBe(true);
   expect(errors).toEqual([]);
+});
+
+const archivedRun = {
+  runId: 'R1',
+  projectId: 'P1',
+  name: 'Refunds',
+  status: 'succeeded',
+  createdAt: '2026-12-18T01:00:00Z',
+  draftId: 'D1',
+  revision: 1,
+};
+
+test('a chat archives the finished run, keeps its history and discards the next draft independently', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  let archived = false;
+  let discarded = false;
+  let next = false;
+  const posts: unknown[] = [];
+  await page.route('https://fonts.googleapis.com/**', (route) => route.abort());
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const respond = (data: unknown) =>
+      route.fulfill({ json: { success: true, data } });
+    if (request.method() === 'POST') posts.push(request.postDataJSON());
+    if (path.endsWith('/draft/archive')) {
+      archived = true;
+      return respond({ archived });
+    }
+    if (path.endsWith('/draft/discard')) {
+      discarded = true;
+      return respond({ discarded });
+    }
+    if (path.endsWith('/S1/draft/history'))
+      return respond(archived ? [archivedRun] : []);
+    if (path.endsWith('/S1/context') && !archived)
+      return respond({
+        main_session_id: 'S1',
+        workspace_id: 'workspace',
+        project_id: 'P1',
+        latest_run_id: 'R1',
+        instance_id: 'I1',
+      });
+    if (path.endsWith('/workflow-runs/R1'))
+      return route.fulfill({
+        json: { id: 'R1', status: 'succeeded', nodes: [] },
+      });
+    if (path.endsWith('/S1/draft') && !discarded && (!archived || next))
+      return respond({
+        draftId: next ? 'D2' : 'D1',
+        revision: 1,
+        goal: next ? 'Coupons' : 'Refunds',
+        nodes: [
+          {
+            id: 'A',
+            name: 'Page',
+            prompt: 'Build API',
+            executor: { executor: 'CODEX' },
+            manual: false,
+            materials: [],
+            checks: [],
+          },
+        ],
+        edges: [
+          { source: 'Start', target: 'A' },
+          { source: 'A', target: 'End' },
+        ],
+        executors: [],
+        missing: [],
+        runId: next ? null : 'R1',
+        instanceId: next ? null : 'I1',
+        confirmationId: next ? null : 'C1',
+        proposal: {
+          name: 'Page development',
+          description: 'For UI tasks',
+          parameters: { service: 'API' },
+        },
+      });
+    return respond(null);
+  });
+  await page.goto('/');
+  await expect(page.getByRole('status')).toContainText('Pending save');
+  await expectSummaryAboveInput(page);
+  const actions = page.getByRole('button', { name: 'Workflow actions' });
+  await actions.click();
+  await page.getByRole('button', { name: 'Save as workflow' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByPlaceholder('Workflow name')).toHaveValue(
+    'Page development'
+  );
+  await expect(dialog.getByLabel('Original text')).toHaveValue('API');
+  await expect(dialog.getByRole('switch')).not.toBeChecked();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(posts).toEqual([]);
+  await actions.click();
+  await page.getByRole('button', { name: /Archive and end/ }).click();
+  await expect(actions).toBeHidden();
+  await page.getByText('Run history (1)').click();
+  await page.getByRole('button', { name: /Refunds/ }).click();
+  await expect(page).toHaveURL(/#P1\/R1$/);
+  next = true;
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Coupons' })).toBeVisible();
+  await actions.click();
+  await page.getByRole('button', { name: 'Discard' }).click();
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await expect(actions).toBeHidden();
+  await expect(page.getByText('Run history (1)')).toBeVisible();
+  expect(posts).toEqual([
+    { runId: 'R1' },
+    { draftId: 'D2', confirmedRevision: 1 },
+  ]);
+});
+
+test('a workflow owner can enable and revoke chat reuse without losing history', async ({
+  page,
+}) => {
+  let callable = false;
+  const changes: boolean[] = [];
+  await page.route('https://fonts.googleapis.com/**', (route) => route.abort());
+  await page.route('**/api/workflow-management/library/W1', async (route) => {
+    if (route.request().method() === 'POST') {
+      callable = route.request().postDataJSON().callable;
+      changes.push(callable);
+    }
+    return route.fulfill({
+      json: { success: true, data: { callable, history: [archivedRun] } },
+    });
+  });
+  await page.goto('/?library');
+  const toggle = page.getByRole('switch');
+  await expect(toggle).toBeEnabled();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await page.getByText('Run history (1)').click();
+  await expect(page.getByRole('button', { name: /Refunds/ })).toBeVisible();
+  expect(changes).toEqual([true, false]);
 });

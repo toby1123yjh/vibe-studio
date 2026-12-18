@@ -190,7 +190,7 @@ impl FrozenDirectProviderLaunchSpec {
     fn with_workflow_prompt(mut self, main_prompt: Option<String>) -> Self {
         if self.env.get(workflow_mcp::DRAFT_ENV).is_some() {
             self.prompt = format!(
-                "Handle questions and simple tasks directly. Decide whether this request benefits from multiple agents, for example independent changes followed by integration. When useful or explicitly requested, propose a workflow without waiting for the user to open a canvas. Respect requests for discussion only or single-agent work. For a new workflow or a revision, call getWorkflowDraft, then composeWorkflow using its draftId, baseRevision, executor choices and a fresh requestId. Include setGoal and complete Start-to-End paths. Preserve manual choices and reread on conflict. Briefly describe the changes and wait for the user's confirmation click before any delegated work. If workflow tools are unavailable, continue the conversation normally without claiming to have planned or started a workflow.\n\nUser input:\n{}",
+                "Handle questions and simple tasks directly. For collaborative work or explicit workflow requests, use getWorkflowDraft. For a new task after completion, reread with newAfterRunId=finishedRunId. Check listWorkflows and getWorkflow for a suitable project workflow. For an empty draft use prepareWorkflow with this task's inputs or composeWorkflow for a new design. For edits use composeWorkflow with draftId, baseRevision, executor choices, a fresh requestId, setGoal and complete Start-to-End paths. Preserve manual choices and reread on conflict. When asked to save a workflow, use saveWorkflow to suggest parameters from exact task-specific text. Saving and execution require separate user clicks. Never claim execution before confirmation. Respect discussion-only and single-agent requests. If tools are unavailable, continue without claiming to have created a workflow.\n\nUser input:\n{}",
                 self.prompt,
             );
         } else if let Some(main_prompt) = main_prompt {
@@ -943,7 +943,8 @@ impl LocalAgentRunPort {
             WorkflowMainSessionBinding::find_by_session_id(&self.db.pool, request.session_id)
                 .await
                 .map_err(port_database)?;
-        if let Some(binding) = &binding {
+        let offer_draft = self.can_offer_draft(request).await?;
+        if !offer_draft && let Some(binding) = &binding {
             if binding.actual_main_run_attempt_id == Some(attempt.run_attempt_id) {
                 return Ok(None);
             }
@@ -958,12 +959,12 @@ impl LocalAgentRunPort {
                     "Workflow main Agent configuration cannot change after preparation".into(),
                 ));
             }
-        } else if !self.can_offer_draft(request).await? {
+        } else if !offer_draft {
             return Ok(Some((env, None)));
         }
         let (executable, backend_url) = match self.validate_workflow_mcp_launch().await {
             Ok(launch) => launch,
-            Err(error) if binding.is_none() => {
+            Err(error) if offer_draft => {
                 tracing::warn!(%error, "Continuing conversation without optional workflow tools");
                 return Ok(Some((env, None)));
             }
@@ -977,7 +978,7 @@ impl LocalAgentRunPort {
         for attempt_id in prior {
             self.reconcile_terminal_process(attempt_id).await?;
         }
-        let (token, prompt) = if binding.is_none() {
+        let (token, prompt) = if offer_draft {
             let Some(token) = self.issue_draft_token(request, attempt).await? else {
                 return Ok(None);
             };
@@ -1012,7 +1013,7 @@ impl LocalAgentRunPort {
             return Ok(false);
         }
         sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM workflow_composable_sessions WHERE session_id=? AND workspace_id=?)",
+            "SELECT EXISTS(SELECT 1 FROM workflow_draft_candidates WHERE session_id=? AND workspace_id=?)",
         )
         .bind(request.session_id)
         .bind(request.workspace.workspace_id)
@@ -1048,7 +1049,7 @@ impl LocalAgentRunPort {
             .map_err(port_database)?;
         let current = sqlx::query(
             "SELECT d.project_id,l.run_attempt_id,t.input_message,a.request_envelope
-             FROM workflow_composable_sessions d
+             FROM workflow_draft_candidates d
              LEFT JOIN workflow_draft_launches l ON l.session_id=d.session_id
              JOIN agent_runs r ON r.session_id=d.session_id AND r.workspace_id=d.workspace_id
              JOIN agent_turns t ON t.agent_run_id=r.id
@@ -5014,6 +5015,12 @@ mod tests {
         sqlx::raw_sql(include_str!(
             "../../db/migrations/20261216010000_workflow_draft_launches.sql"
         ))
+        .execute(&port.db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE VIEW workflow_draft_candidates AS SELECT * FROM workflow_composable_sessions",
+        )
         .execute(&port.db.pool)
         .await
         .unwrap();

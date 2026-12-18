@@ -126,7 +126,7 @@ interface MockOptions {
   mainAgentConfigured?: boolean;
   list?: (route: Route) => Promise<void>;
   workflows?: unknown[];
-  projectAttempts?: (route: Route, projectId: string) => Promise<void>;
+  library?: (route: Route, call: ApiCall) => Promise<void>;
   prepare?: (route: Route, call: ApiCall) => Promise<void>;
   update?: (route: Route, call: ApiCall) => Promise<void>;
   notifications?: (route: Route, url: URL) => Promise<void>;
@@ -144,6 +144,7 @@ function success(data: unknown) {
 }
 
 async function mockManagement(page: Page, options: MockOptions = {}) {
+  await page.route('https://fonts.googleapis.com/**', (route) => route.abort());
   const calls: ApiCall[] = [];
   let currentTemplate: WorkflowTemplateResponse = {
     ...template,
@@ -227,13 +228,9 @@ async function mockManagement(page: Page, options: MockOptions = {}) {
         name: String(call.body?.name),
       };
       await json(route, { data: currentTemplate, txid: 1 });
-    } else if (/\/projects\/[^/]+\/workflow-attempts$/.test(url.pathname)) {
-      const projectId = url.pathname.split('/').at(-2)!;
-      if (options.projectAttempts) {
-        await options.projectAttempts(route, projectId);
-      } else {
-        await json(route, { attempts: [] });
-      }
+    } else if (url.pathname.startsWith('/api/workflow-management/library/')) {
+      if (options.library) await options.library(route, call);
+      else await json(route, success({ callable: false, history: [] }));
     } else if (/\/projects\/[^/]+\/scheduled-tasks$/.test(url.pathname)) {
       await json(route, { tasks: [] });
     } else if (
@@ -471,101 +468,60 @@ test('project discovery failure preserves workflows and retries their project me
   expect(mutations(calls)).toEqual([]);
 });
 
-test('task workflows appear without reusable definitions and open their existing run and task', async ({
+test('the directory opens a run from its definition history without creating another card', async ({
   page,
 }) => {
   const { calls } = await mockManagement(page, {
-    workflows: [],
-    projectAttempts: async (route, projectId) =>
-      json(route, {
-        attempts:
-          projectId === 'project-one'
-            ? [
-                {
-                  ...instance,
-                  workflow_id: 'task-backing-workflow',
-                  template_id: null,
-                  status: 'succeeded',
-                  latest_run_id: 'completed-report-run',
-                  definition_locked_at: timestamp,
-                },
-              ]
-            : [],
-      }),
+    library: async (route) =>
+      json(
+        route,
+        success({
+          callable: false,
+          history: [
+            {
+              projectId: 'project-one',
+              runId: 'completed-report-run',
+              name: 'Report instance',
+              status: 'succeeded',
+              createdAt: timestamp,
+            },
+          ],
+        })
+      ),
   });
   await page.goto('/?mode=management');
+  await page
+    .getByRole('button', { name: 'Actions for Report workflow' })
+    .click();
   await expect(
     page.getByRole('heading', { name: 'Report instance' })
-  ).toBeVisible();
-  await expect(page.getByText('Project · Report project')).toBeVisible();
-  await expect(page.getByText('Task workflow', { exact: true })).toBeVisible();
-  await expect(page.getByText('Succeeded', { exact: true })).toBeVisible();
-  await expect(page.getByText('No workflows yet')).toHaveCount(0);
-  await page
-    .getByRole('button', { name: 'Actions for Report instance', exact: true })
-    .click();
-  await expect(page.getByRole('switch')).toHaveCount(0);
-  await expect(
-    page.getByRole('button', { name: 'Main Agent', exact: true })
   ).toHaveCount(0);
-  await expect(
-    page.getByRole('button', { name: 'Scheduled task', exact: true })
-  ).toHaveCount(0);
-  await page.getByRole('button', { name: 'View task', exact: true }).click();
-  await expect(page.getByTestId('opened-task')).toHaveText(
-    JSON.stringify({ projectId: 'project-one', taskId: 'report-issue' })
-  );
+  await page.getByText('Run history (1)').click();
   await expect(page.getByTestId('opened-run')).toBeEmpty();
-  await page.getByRole('heading', { name: 'Report instance' }).click();
+  await page.getByRole('button', { name: /Report instance/ }).click();
   await expect(page.getByTestId('opened-run')).toHaveText(
     'completed-report-run'
   );
   expect(mutations(calls)).toEqual([]);
 });
 
-test('discovers task-only workflows on later project pages and opens saved drafts by their backing workflow id', async ({
+test('the directory does not load task-only drafts from later project pages', async ({
   page,
 }) => {
   const { calls } = await mockManagement(page, {
     workflows: [],
-    projectAttempts: async (route, projectId) =>
-      json(route, {
-        attempts:
-          projectId === 'project-two'
-            ? [
-                {
-                  ...instance,
-                  project_id: projectId,
-                  workflow_id: 'research-draft-workflow',
-                  template_id: null,
-                },
-              ]
-            : [],
-      }),
   });
   await page.goto('/?mode=management&lateProject=1');
-  await expect(
-    page.getByRole('heading', { name: 'Report instance' })
-  ).toBeVisible();
-  await expect(page.getByText('Project · Research project')).toBeVisible();
-  await expect(page.getByText('Draft', { exact: true })).toBeVisible();
+  await expect(page.getByText('No workflows yet')).toBeVisible();
   await expect(page.getByTestId('project-pages')).toHaveText('1');
-  const card = page.getByRole('button').filter({
-    has: page.getByRole('heading', { name: 'Report instance' }),
-  });
-  await card.focus();
-  await page.keyboard.press('Enter');
-  await expect(page.getByTestId('opened-workflow')).toHaveText(
-    JSON.stringify({
-      projectId: 'project-two',
-      workflowId: 'research-draft-workflow',
-    })
+  expect(calls.some((call) => call.path.endsWith('/workflow-attempts'))).toBe(
+    false
   );
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(mutations(calls)).toEqual([]);
 });
 
-test('waits for task workflow discovery before displaying an empty list', async ({
+test('waits for library access before enabling the chat permission switch', async ({
   page,
 }) => {
   let release: (() => void) | undefined;
@@ -573,62 +529,58 @@ test('waits for task workflow discovery before displaying an empty list', async 
     release = resolve;
   });
   const { calls } = await mockManagement(page, {
-    workflows: [],
-    projectAttempts: async (route) => {
+    library: async (route) => {
       await delayed;
-      await json(route, { attempts: [] });
+      await json(route, success({ callable: true, history: [] }));
     },
   });
   await page.goto('/?mode=management');
-  await expect
-    .poll(() => calls.some((call) => call.path.endsWith('/workflow-attempts')))
-    .toBe(true);
-  await expect(page.getByText('No workflows yet')).toHaveCount(0);
+  await page
+    .getByRole('button', { name: 'Actions for Report workflow' })
+    .click();
+  const toggle = page.getByRole('switch', {
+    name: /Allow use in this project/,
+  });
+  await expect(toggle).toBeDisabled();
   release!();
-  await expect(page.getByText('No workflows yet')).toBeVisible();
+  await expect(toggle).toBeChecked();
+  await expect(toggle).toBeEnabled();
   expect(mutations(calls)).toEqual([]);
 });
 
-test('task workflow discovery errors retain definitions and retry the failed project', async ({
+test('a failed permission update keeps the definition and the previous access setting', async ({
   page,
 }) => {
-  let failed = true;
   const { calls } = await mockManagement(page, {
-    projectAttempts: async (route, projectId) => {
-      if (projectId !== 'project-one') {
-        await json(route, { attempts: [] });
-      } else if (failed) {
+    library: async (route, call) => {
+      if (call.method === 'POST') {
         await json(
           route,
-          { message: 'Project workflow list unavailable' },
-          503
+          { success: false, message: 'Cannot enable chat reuse' },
+          409
         );
-      } else {
-        await json(route, {
-          attempts: [{ ...instance, workflow_id: 'task-backing-workflow' }],
-        });
-      }
+      } else await json(route, success({ callable: false, history: [] }));
     },
   });
   await page.goto('/?mode=management');
   await expect(
     page.getByRole('heading', { name: 'Report workflow' })
   ).toBeVisible();
-  await expect(
-    page.getByText(/Project workflow list unavailable/)
-  ).toBeVisible();
-  failed = false;
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
-  await expect(
-    page.getByRole('heading', { name: 'Report instance' })
-  ).toBeVisible();
+  await page
+    .getByRole('button', { name: 'Actions for Report workflow' })
+    .click();
+  const toggle = page.getByRole('switch', {
+    name: /Allow use in this project/,
+  });
+  await toggle.click();
+  await expect(page.getByRole('alert')).toContainText(
+    'Cannot enable chat reuse'
+  );
+  await expect(toggle).not.toBeChecked();
   await expect(
     page.getByRole('heading', { name: 'Report workflow' })
   ).toBeVisible();
-  await expect(page.getByText(/Project workflow list unavailable/)).toHaveCount(
-    0
-  );
-  expect(mutations(calls)).toEqual([]);
+  expect(mutations(calls)).toHaveLength(1);
 });
 
 test('opens each workflow with its owning project without another selection', async ({
@@ -754,7 +706,7 @@ test('workflow management shows project workflows without built-in templates or 
   await expect(
     page.getByRole('button', { name: 'Scheduled task', exact: true })
   ).toHaveCount(1);
-  await expect(page.getByRole('switch')).toHaveCount(1);
+  await expect(page.getByRole('switch')).toHaveCount(2);
   await page.keyboard.press('Escape');
   await page.getByRole('heading', { name: 'Report workflow' }).click();
   await expect(page.getByTestId('opened-workflow')).toHaveText(

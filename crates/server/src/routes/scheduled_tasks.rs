@@ -960,6 +960,7 @@ async fn ensure_workflow_target(
     project_id: Uuid,
     workflow_id: Uuid,
 ) -> Result<(), ApiError> {
+    crate::workflow_runtime::composition::ensure_reusable(pool, workflow_id).await?;
     let workflow = get_workflow_template(pool, workflow_id).await?;
     if let Some(owner_project_id) = workflow.project_id {
         if owner_project_id != project_id {
@@ -1729,6 +1730,7 @@ mod tests {
                 graph_json TEXT NOT NULL,
                 revision INTEGER NOT NULL DEFAULT 1,
                 external_enabled INTEGER NOT NULL DEFAULT 0,
+                conversation_private INTEGER NOT NULL DEFAULT 0,
                 main_agent_config_json TEXT,
                 main_agent_prompt TEXT,
                 created_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec')),
